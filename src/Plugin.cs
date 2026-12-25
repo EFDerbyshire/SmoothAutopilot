@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SmoothAutopilot;
 
-[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.8.0")]
+[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.8.1")]
 [BepInDependency(OldAutopilot.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BaseUnityPlugin
 {
@@ -1027,6 +1027,7 @@ internal static class Flight
 	}
 
 	private static float course, floor, nextLook;
+	private static (float climb, float speed) clear;
 
 	// The normal modes at speeds where the wings no longer carry the plane.
 	private static void FlySlowly(in FlightState now, bool before, float dt)
@@ -1041,6 +1042,10 @@ internal static class Flight
 			var here = aircraft.GlobalPosition();
 			floor = 0f;
 			for (float t = 0f; t <= 10f; t += 0.5f) floor = Mathf.Max(floor, Ground.Height(new Vector2(here.x + t * velocity.x, here.z + t * velocity.z)));
+			// Where it goes now and where it is turning to.
+			float over = new Vector2(velocity.x, velocity.z).magnitude;
+			clear = SlowLaw.Clear(now.Altitude, over, TargetSpeed, Nozzles.Slowest(aircraft), t => Mathf.Max(
+				Ground.Height(new Vector2(here.x + t * velocity.x, here.z + t * velocity.z)), Ground.Height(new Vector2(here.x + t * over * Mathf.Sin(course), here.z + t * over * Mathf.Cos(course)))));
 		}
 		course += Mathf.Clamp(Laws.AngleError(course, track), -1f, 1f) * Mathf.Min(0.35f, 2f / Mathf.Max(now.Speed, 5f)) * dt;
 		bool terrain = Vertical.Mode == VerticalMode.Terrain;
@@ -1052,9 +1057,9 @@ internal static class Flight
 			else climb = rate * error > 0f ? Mathf.Sign(rate) * Mathf.Min(Mathf.Abs(rate), Mathf.Abs(climb)) : rate;
 		}
 		else if (descending) climb = descent;
-		// Never lower than 20 m above what lies ahead.
-		climb = Mathf.Clamp(Mathf.Max(climb, SlowLaw.Closing(floor + 20f - now.Altitude, 0.3f, 1f)), -6f, 6f);
-		float speed = Mathf.Max(TargetSpeed, Nozzles.Slowest(aircraft));
+		// Never lower than 20 m above what lies ahead, and no faster than it can climb over that.
+		climb = Mathf.Max(Mathf.Clamp(climb, -6f, 6f), clear.climb);
+		float speed = Mathf.Clamp(TargetSpeed, Nozzles.Slowest(aircraft), Mathf.Max(clear.speed, Nozzles.Slowest(aircraft)));
 		HangOnNozzles(now, speed * new Vector3(Mathf.Sin(course), 0f, Mathf.Cos(course)) + climb * Vector3.up + Flat(aircraft.GetWindVelocity()), Vector3.zero, course, dt);
 	}
 
@@ -1065,6 +1070,7 @@ internal static class Flight
 		var velocity = aircraft.rb.linearVelocity;
 		var nose = aircraft.cockpit.xform.forward;
 		float alpha = Mathf.Min(8f, 0.7f * aircraft.GetControlsFilter().flyByWire.alphaLimiter) * Mathf.Deg2Rad;
+		Nozzles.Law.Least = Nozzles.Slowest(aircraft);
 		var (pitch, roll, yaw) = Nozzles.Law.Step(now, PlaneAuthority(aircraft), Nozzles.Read(), velocity, wanted, push, velocity - aircraft.GetWindVelocity(), Mathf.Atan2(nose.x, nose.z), heading, alpha, dt);
 		var input = aircraft.GetInputs();
 		input.pitch = -pitch;

@@ -33,11 +33,11 @@ internal class SlowLaw
 {
 	private const float Smooth = 0.25f, MaxLean = 35f * Mathf.Deg2Rad;
 	// Wings lift a little even level with the air. The part of the weight the thrust always keeps, so that it can also push less.
-	private const float NoLift = 2f * Mathf.Deg2Rad, Reserve = 1.5f;
+	private const float NoLift = 3f * Mathf.Deg2Rad, Reserve = 1.5f;
 
 	private Vector3 before, measured, wings;
 	private Vector2 pushed;
-	private float bankCommand, pitchCommand, attack, wing;
+	private float bankCommand, pitchCommand, attack, wing, slope, noseBefore, turning;
 	private bool started;
 
 	internal float Angle { get; private set; }
@@ -45,6 +45,8 @@ internal class SlowLaw
 	internal float Power { get; private set; }
 	// What the thrust has to carry, as a share of what it can carry at most.
 	internal float Load { get; private set; }
+	// The slowest it can fly. Climbing any slower would cost the speed that holds it up.
+	internal float Least;
 
 	internal void Reset(in FlightState s)
 	{
@@ -68,6 +70,27 @@ internal class SlowLaw
 	internal static float Closing(float distance, float gain, float accel) =>
 		Mathf.Sign(distance) * Mathf.Min(gain * Mathf.Abs(distance), Mathf.Sqrt(2f * accel * Mathf.Abs(distance)));
 
+	private static float Steepest(float speed) => 3f + 0.2f * speed;
+
+	// The climb rate and the speed that keep it over what lies ahead. `ground` gives the height of the ground in so many seconds.
+	// Slows down when the ground rises faster than it can climb.
+	internal static (float climb, float speed) Clear(float altitude, float speed, float wanted, float slowest, System.Func<float, float> ground)
+	{
+		float margin = 20f + 0.2f * speed, climb = float.MinValue, slope = 0f;
+		for (float t = 0f; t <= 20f; t += 0.5f)
+		{
+			float rise = ground(t) + margin - altitude;
+			if (t <= 10f) climb = Mathf.Max(climb, Closing(rise, 0.3f, 1f));
+			// It takes about 3 seconds to get into the climb.
+			float needed = rise / Mathf.Max(t - 3f, 1f);
+			if (rise > 0f) climb = Mathf.Max(climb, needed);
+			if (rise > 0f) slope = Mathf.Max(slope, rise / Mathf.Max((t - 3f) * speed, 20f));
+		}
+		// It can climb 3 m/s plus a fifth of its speed. The rest of that is reserve.
+		float most = slope > 0.2f ? 3f / (slope - 0.2f) * 0.8f : float.MaxValue;
+		return (Mathf.Min(climb, Steepest(speed)), Mathf.Max(Mathf.Min(wanted, most), slowest));
+	}
+
 	// `velocity` and `wanted` are against the ground, `push` is how the wanted velocity changes, `air` is the way the plane moves through the air,
 	// `nose` and `heading` where it points and should point once it is too slow to fly nose first. `alpha` is the angle the wings like best.
 	// Returns stick, nose up and right positive, and the turn rate for the rudder.
@@ -85,6 +108,9 @@ internal class SlowLaw
 			pushed = jet;
 			wings = gravity - body.ToWorld(new Vector3(0f, jet.y, jet.x));
 			wing = 0f;
+			noseBefore = nose;
+			turning = 0f;
+			slope = Mathf.Asin(Mathf.Clamp(air.y / Mathf.Max(air.magnitude, 1f), -1f, 1f));
 		}
 		// Both smoothed the same way, so that their difference is only what the air does.
 		measured += (Vector3.ClampMagnitude((velocity - before) / dt, 40f) - measured) * dt / Smooth;
@@ -92,11 +118,14 @@ internal class SlowLaw
 		pushed += (jet - pushed) * dt / Smooth;
 		wings += (measured + gravity - body.ToWorld(new Vector3(0f, pushed.y, pushed.x)) - wings) * dt / Smooth;
 
+		float through = air.magnitude, steepest = Steepest(through);
+		wanted.y = Mathf.Clamp(wanted.y, -steepest, steepest * (Least > 1f ? Mathf.InverseLerp(0.95f, 1.15f, through / Least) : 1f));
 		var change = 0.5f * (wanted - velocity) + push;
-		float forward = Mathf.Clamp(Vector3.Dot(change, ahead), -2.5f, 3f);
+		float forward = Mathf.Clamp(Vector3.Dot(change, ahead), -2.5f, Mathf.Lerp(3f, 6f, Mathf.InverseLerp(30f, 60f, air.magnitude)));
 		// Leaning takes lift as well, so a heavy plane has to turn gently.
 		float spare = Mathf.Max(wings.y, 0f) + 0.95f * jets.MaxThrust * (1f + jets.Fan), sideways = Mathf.Clamp(Mathf.Sqrt(Mathf.Max(spare * spare - Laws.G * Laws.G, 0f)), 1f, Mathf.Lerp(2.5f, 6.5f, Mathf.InverseLerp(15f, 35f, new Vector2(air.x, air.z).magnitude)));
-		float aside = Mathf.Clamp(Vector3.Dot(change, right), -sideways, sideways);
+		// Gently when fast, because rolling takes a second and the plane would swing from side to side.
+		float fast = Mathf.InverseLerp(12f, 35f, new Vector2(air.x, air.z).magnitude), aside = Mathf.Clamp(Vector3.Dot(Mathf.Lerp(0.5f, 0.3f, fast) * (wanted - velocity) + push, right), -sideways, sideways);
 		float up = Mathf.Clamp(1.2f * (wanted.y - velocity.y) + push.y, -3f, 3f);
 
 		var need = body.ToBody(forward * ahead + aside * right + (Laws.G + up) * Vector3.up - wings);
@@ -113,27 +142,38 @@ internal class SlowLaw
 		float sin = Mathf.Sin(angle * Mathf.Deg2Rad), cos = Mathf.Cos(angle * Mathf.Deg2Rad);
 		Power = Mathf.Clamp01((angle <= jets.MinAngle || angle >= jets.MaxAngle ? Mathf.Max(down * sin + along * cos, down / Mathf.Max(sin, 0.3f)) : new Vector2(along, down).magnitude) / most);
 
-		// While the wings alone could carry the plane, the nose comes up only as fast as they lose lift. Otherwise it would shoot up.
-		float through = air.magnitude, climbing = Mathf.Asin(Mathf.Clamp(air.y / Mathf.Max(through, 1f), -1f, 1f)), square = Mathf.Max(through * through, 100f);
-		float lifting = Mathf.Max(body.ToBody(wings).y, 0f) / (square * Mathf.Max(s.Pitch - climbing + NoLift, 0.02f));
-		wing = wing == 0f ? lifting : wing + (lifting - wing) * dt / 1.5f;
-		// When speeding up, everything moves to the wings.
+		// The wings only lift what the thrust doesn't. If they lifted more, the plane would shoot up.
+		float climbing = Mathf.Asin(Mathf.Clamp(air.y / Mathf.Max(through, 1f), -1f, 1f)), square = Mathf.Max(through * through, 100f), lifted = body.ToBody(wings).y, flown = s.Pitch - climbing + NoLift;
+		if (flown > 0.03f || wing == 0f)
+		{
+			float lifting = Mathf.Max(lifted, 0f) / (square * Mathf.Max(flown, 0.03f));
+			wing = wing == 0f ? lifting : wing + (lifting - wing) * dt / 1.5f;
+		}
+		// When speeding up, everything moves to the wings, except what nozzles that can't point straight back lift anyway.
 		float reserve = Reserve * Mathf.InverseLerp(6f, 1f, new Vector2(wanted.x - velocity.x + air.x, wanted.z - velocity.z + air.z).magnitude - through);
-		attack = Mathf.Clamp((Laws.G - reserve) / Mathf.Max(wing * square, 0.01f) - NoLift, -0.02f, alpha);
+		if (jets.MinAngle > 0f) reserve = Mathf.Clamp(need.z * Mathf.Tan(jets.MinAngle * Mathf.Deg2Rad), reserve, 0.7f * most);
+		attack = Mathf.Clamp((need.y + lifted - reserve) / Mathf.Max(wing * square, 0.01f) - NoLift, -0.06f, alpha);
 
-		// The nose stays a little above the way it flies. Once slow, leaning back helps the nozzles brake.
-		float path = Mathf.Asin(Mathf.Clamp((wanted.y - velocity.y + air.y) / Mathf.Max(through, 1f), -0.3f, 0.3f)) * Mathf.InverseLerp(15f, 45f, through);
+		// The nose stays a little above the way it should fly, which changes no faster than the plane can. Once slow, leaning back helps the nozzles brake.
+		float bend = 3f / Mathf.Max(through, 15f) * dt;
+		slope += (climbing - slope) * dt / 3f;
+		slope = Mathf.MoveTowards(slope, Mathf.Asin(Mathf.Clamp((wanted.y - velocity.y + air.y) / Mathf.Max(through, 1f), -0.3f, 0.3f)), bend);
+		float path = slope * Mathf.InverseLerp(15f, 45f, through);
 		float brake = angle < jets.MaxAngle ? 0f : Mathf.Clamp((-along - down / Mathf.Tan(Mathf.PI - Mathf.Max(jets.MaxAngle, 90.01f) * Mathf.Deg2Rad)) / Laws.G, 0f, 0.12f) * Mathf.InverseLerp(70f, 40f, through);
-		pitchCommand = Mathf.MoveTowards(pitchCommand, path + attack + brake, 0.12f * dt);
-		float pitchRate = Mathf.Clamp(0.8f * (pitchCommand - s.Pitch), -0.2f, 0.2f);
+		pitchCommand = Mathf.MoveTowards(pitchCommand, path + attack + brake, 0.15f * dt);
+		float pitchRate = Mathf.Clamp(1.2f * (pitchCommand - s.Pitch), -0.2f, 0.2f);
 
 		// Leans to the side it wants to go. When fast enough, the nose follows the turn, otherwise it points where it is told.
-		float bank = Mathf.Clamp(Mathf.Atan2(aside, Laws.G + up), -MaxLean, MaxLean), fast = Mathf.InverseLerp(12f, 35f, new Vector2(air.x, air.z).magnitude);
+		float bank = Mathf.Clamp(Mathf.Atan2(aside, Laws.G + up), -MaxLean, MaxLean);
 		bankCommand = Mathf.MoveTowards(bankCommand, bank, 0.4f * dt);
 		float rate = Mathf.Clamp(1.2f * Laws.AngleError(s.Bank, bankCommand), -0.4f, 0.4f);
-		float roll = Mathf.Clamp((rate + (rate - s.RollRate)) / a.RollRate, -1f, 1f);
+		float roll = Mathf.Clamp((rate + 5f * (rate - s.RollRate)) / a.RollRate, -1f, 1f);
 		float turn = Laws.G * Mathf.Tan(s.Bank) / Mathf.Max(through, 20f) * fast;
 		float point = Laws.AngleError(nose, Laws.AngleError(0f, heading + fast * Laws.AngleError(heading, Mathf.Atan2(air.x, air.z))));
-		return (Mathf.Clamp((pitchRate + 0.5f * (pitchRate - s.PitchRate)) / a.PitchRate, -1f, 1f), roll, Mathf.Clamp(turn + 0.8f * point, -0.5f, 0.5f));
+		// The tail alone lets the nose swing from side to side for a long time.
+		turning += (Laws.AngleError(noseBefore, nose) / dt - turning) * dt / 0.1f;
+		noseBefore = nose;
+		float yaw = Mathf.Clamp(turn + 0.8f * point, -0.5f, 0.5f);
+		return (Mathf.Clamp((pitchRate + 0.5f * (pitchRate - s.PitchRate)) / a.PitchRate, -1f, 1f), roll, Mathf.Clamp(yaw + 1.5f * (yaw - turning), -1f, 1f));
 	}
 }
