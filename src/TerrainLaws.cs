@@ -81,6 +81,26 @@ internal class GuardLaw
 	}
 }
 
+// Bends the path up or down as asked, in m/s2, quicker than the normal modes do.
+internal class LiftLaw
+{
+	private float climbBefore, bend;
+
+	internal void Reset(in FlightState s)
+	{
+		climbBefore = s.ClimbRate;
+		bend = 0f;
+	}
+
+	// Returns stick, nose up positive.
+	internal float Step(in FlightState s, in Authority a, float wanted, float dt)
+	{
+		bend += ((s.ClimbRate - climbBefore) / dt - bend) * dt / 0.2f;
+		climbBefore = s.ClimbRate;
+		return PlaneLaw.Stick(s, a, (wanted + (wanted - bend)) / Mathf.Max(s.Speed, 20f), 1.2f, 3f);
+	}
+}
+
 // Terrain following: draws the lowest smooth path over the ground ahead that the plane can fly, and follows it.
 internal class TerrainLaw
 {
@@ -124,8 +144,7 @@ internal class TerrainLaw
 
 	internal void Reset(in FlightState s)
 	{
-		climbBefore = s.ClimbRate;
-		bend = 0f;
+		lift.Reset(s);
 	}
 
 	// Returns stick, nose up positive.
@@ -133,24 +152,34 @@ internal class TerrainLaw
 	{
 		const float half = 0.5f * Step;
 		age += dt;
-		bend += ((s.ClimbRate - climbBefore) / dt - bend) * dt / 0.2f;
-		climbBefore = s.ClimbRate;
 		float Slope(float at) => (At(at + half) - At(at - half)) / Step;
 		// Looks ahead by the time the plane needs to start pulling.
 		float ahead = age + 0.5f, error = At(age) - s.Altitude;
 		float back = Mathf.Sign(error) * Mathf.Min(0.25f * Mathf.Abs(error), Mathf.Sqrt(0.7f * pull * Mathf.Abs(error)));
 		float climb = Mathf.Clamp(Slope(age) + back, -maxDescent, maxClimb);
 		float wanted = Mathf.Clamp((Slope(ahead + half) - Slope(ahead - half)) / Step + climb - s.ClimbRate, -1.4f * push, 1.4f * pull);
-		return PlaneLaw.Stick(s, a, (wanted + (wanted - bend)) / Mathf.Max(s.Speed, 20f), 1.2f, 3f);
+		return lift.Step(s, a, wanted, dt);
 	}
 
-	private float climbBefore, bend;
+	private readonly LiftLaw lift = new();
 }
 
 // The numbers that make terrain following sharper than the other modes, without changing those.
 internal static class TerrainFlight
 {
 	internal const float Push = 5f;
+
+	// The lowest height above land, where hills and slopes need some room. Only the flat sea allows less, as long as the lower wing stays clear.
+	private const float OverLand = 30f, WingMargin = 7f;
+
+	// `wing` is half the wingspan.
+	internal static float Clear(float height, float ground, float wing, float bank) =>
+		Mathf.Max(height, ground > 0.5f ? OverLand : WingMargin + wing * Mathf.Abs(Mathf.Sin(bank)));
+
+	// Rolls no further than the lower wing has room for, until it has climbed to the height for the turn.
+	internal static float MaxBank(float above, float wing) => Mathf.Min(Mathf.Asin(Mathf.Clamp((above - 0.75f * WingMargin) / Mathf.Max(wing, 1f), 0.05f, 0.95f)),
+		// Steep turns lose height in sluggish planes.
+		Mathf.Lerp(0.7f, 1.3f, Mathf.InverseLerp(OverLand, 2f * OverLand, above)));
 
 	internal static float Pull(float limit, float corner, float speed) => Mathf.Clamp(0.45f * (limit * Mathf.Min(speed * speed / (corner * corner), 1f) - 1f), 0.2f, 1.5f) * Laws.G;
 

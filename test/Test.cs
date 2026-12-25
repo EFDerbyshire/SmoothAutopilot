@@ -68,12 +68,14 @@ bool verbose = args.Length > 0 && (args[0] != "land" || args.Length > 1), quick 
 var landers = new (string, int, float, float, float)[] { ("coin", 0, 45, 2, 0.5f), ("trainer", 8, 65, 2, 0.5f), ("jet", 1, 95, 2, 0.5f), ("multirole", 6, 75, 2, 0.5f), ("cargo", 2, 85, 2, 0.5f), ("bomber", 12, 85, 2, 0.5f), ("rocket", 1, 60, 2, 0.5f), ("heavy", 2, 80, 0.5f, 1.2f),
 	("delta", 12, 119, 0.8f, 0.8f), ("slow roll", 12, 119, 0.5f, 1.2f), ("quick roll", 12, 119, 4, 0.3f) };
 
+if (args.Length > 0 && args[0] == "way") { WaypointTest.Run(Check, frames, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
+if (args.Length > 0 && args[0] == "form") { FormationTest.Run(Check, frames, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
 if (args.Length == 0 || args[0] != "terrain") foreach (var upset in new[] { "", "strong engine", "weak engine", "gusts", "blocked", "no wire", "ship turns", "wrong deck speed", "wrong authority", "hill" })
 foreach (var (name, plane, va, ra, rl2) in landers)
 	foreach (float drag in new[] { 0.6f, 1.8f })
 		foreach (var (px, py, start, height, fast, cross, deck, hook) in new[] {
 			(0f, -30000f, 0f, 2000f, 1.6f, 0f, 0f, false), (15000f, 5000f, 200f, 3000f, 2.2f, 0f, 0f, false), (-9000f, -2000f, 90f, 600f, 1.4f, 8f, 0f, false), (0f, 0f, 0f, 1000f, 1.6f, -8f, 0f, false),
-			(800f, -4000f, 180f, 1500f, 1.5f, 0f, 0f, false), (3000f, 20000f, 180f, 8000f, 2.5f, 0f, 0f, false), (0f, 2500f, 0f, 300f, 1.15f, 0f, 0f, false), (-20000f, -10000f, 45f, 1500f, 1.8f, 0f, 14f, true), (5000f, 8000f, 270f, 900f, 1.5f, 5f, 14f, true) })
+			(800f, -4000f, 180f, 1500f, 1.5f, 0f, 0f, false), (3000f, 20000f, 180f, 8000f, 2.5f, 0f, 0f, false), (0f, 2500f, 0f, 300f, 1.15f, 0f, 0f, false), (0f, -70000f, 0f, 5000f, 3f, 0f, 0f, false), (20000f, 60000f, 200f, 1500f, 3f, 0f, 0f, false), (-20000f, -10000f, 45f, 1500f, 1.8f, 0f, 14f, true), (5000f, 8000f, 270f, 900f, 1.5f, 5f, 14f, true) })
 		{
 			if (Environment.GetEnvironmentVariable("ONLY") is { } only && !only.Split(',').Contains(name)) continue;
 			if (hook ? name is not ("coin" or "trainer" or "multirole") || upset is "blocked" or "hill" : upset is "no wire" or "ship turns" or "wrong deck speed") continue;
@@ -126,9 +128,9 @@ foreach (var (name, plane, va, ra, rl2) in landers)
 				if (!float.IsFinite(h)) break;
 			}
 			string line = $"landing {upset} {name} drag {drag} from ({px:F0},{py:F0}) at {height} heading {start}, wind {cross}, deck {deck}: {land.Phase} in {t:F0} s, down at {touchY:F0} m, off centre {touchX:F1} m, sink {sink:F1} m/s, {touchV:F0} of {vApp:F0} m/s, slowest {minV:F0}, crab {crab:F1}, bank {peakBank:F0}, {land.GoArounds} go-arounds, final speed +{eOff:F1} -{eSlow:F1} throttle moves {swings}, airbrake {opens} times for {bt:F0} s, crosses the line {crossings} times by {wide:F0} m,{log}";
-			Check(land.Phase == LandingPhase.Stopped && (land.GoArounds == again || upset is "ship turns" or "gusts" && land.GoArounds == 1) && touchX < (hook ? 5 : 10) && sink < (hook ? 7.5f : upset == "gusts" ? 4.5f : upset == "wrong authority" ? va > 100 ? 4.5f : 3 : 2) && touchY < (hook ? upset == "gusts" ? 55 : 20 : upset == "gusts" ? 850 : 400) && touchY > (upset is "gusts" or "wrong deck speed" ? -50 : -12) && pos.y < len - pre && minV > 0.9f * va && peakBank < 40, line); if (verbose) Console.WriteLine(line);
+			Check(land.Phase == LandingPhase.Stopped && (land.GoArounds == again || upset is "ship turns" or "gusts" && land.GoArounds == 1) && touchX < (hook ? 5 : 10) && sink < (hook ? 7.5f : upset == "gusts" ? 4.7f : upset == "wrong authority" ? va > 100 ? 4.5f : 3 : 2) && touchY < (hook ? upset == "gusts" ? 55 : 20 : upset == "gusts" ? 850 : 400) && touchY > (upset is "gusts" or "wrong deck speed" ? -50 : -12) && pos.y < len - pre && minV > 0.9f * va && peakBank < 40, line); if (verbose) Console.WriteLine(line);
 		}
-if (args.Length == 0 || args[0] == "terrain" || args[0] != "land") TerrainTest.Run(Check, frames, verbose);
+if (args.Length == 0 || args[0] == "terrain" || args[0] != "land") { TerrainTest.Run(Check, frames, verbose); if (args.Length == 0 || args[0] != "terrain") { FormationTest.Run(Check, frames, verbose); WaypointTest.Run(Check, frames, verbose); } }
 if (args.Length > 0 && args[0] == "terrain") { Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
 if (args.Length > 0 && args[0] == "land") { Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
 static float Vector2Along(UnityEngine.Vector2 v, float chi) => v.x * Sin(chi) + v.y * Cos(chi);

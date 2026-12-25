@@ -11,7 +11,7 @@ internal static class TerrainTest
 {
 	private const float dt = 0.02f, D = 57.29578f;
 
-	private class Plane
+	internal class Plane
 	{
 		internal float V, h, g, ph, chi, q, p, al, adj, integ, prev, rt, eng = 0.5f, load = 1, A = 6; internal Vector2 pos;
 		private readonly float[] f, a; private float drag0;
@@ -106,5 +106,38 @@ internal static class TerrainTest
 							Check(least > (wrong == 1 ? -8 : -16) && saves <= (where == "alps" ? 2 : 0) && lo > -0.3f && hi < Min(4.2f, 0.95f * f[0]), $"follow {name} plane {i} x{m} ({V:F0} m/s) {where} at {clear}{(wrong == 1 ? "" : $" stick x{wrong}")}: {least:F0} m under, {sum / Max(n, 1):F0} m over on average, {lo:F1} to {hi:F1} G, wobble {rough / Max(n * dt, 1):F2} G/s, {slow:F0} slow, {saves} saves");
 						}
 		});
+
+		// Sea skimming: turns from side to side at 9 m, and islands on the way.
+		foreach (var (name, a) in frames)
+			foreach (int i in new[] { 0, 1, 2, 11, 12 })
+				foreach (float m in new[] { 1.3f, 2.1f })
+					foreach (float bank in new[] { 0f, 30f, 60f })
+						foreach (float wrong in new[] { 1f, 1.7f, 0.6f })
+							foreach (float wing in new[] { 7f, 25f })
+							{
+								var f = Data.Planes[i]; float V = f[1] * m; if (V > 420 || name == "heavy" && f[0] > 6.5f || bank > 0 && 0.65f * f[0] < 1 / Cos(bank / D)) continue;
+								Func<Vector2, float> ground = x => bank > 0 ? 0 : Max(120 * Sin(x.y / 2500) - 40, 0);
+								var x = new Plane(f, a, V, 200, 0, 0) { A = f[0] < 5 ? 3 : 8 }; var law = new PlaneLaw(); law.Reset(x.State); var plan = new TerrainLaw(); plan.Reset(x.State); var sl = new SpeedLaw(); sl.Reset(V, 0.5f); var guard = new GuardLaw(); float least = 999, t = 0, sum = 0; int n = 0, saves = 0; bool before = false; var heights = new float[TerrainLaw.Count];
+								for (int k = 0; t < 150; t += dt, k++)
+								{
+									var s = x.State; var au = x.Stick; au.PitchRate *= wrong; au.RollRate *= wrong; float pull = TerrainFlight.Pull(f[0], f[1], x.V), target = (int)(t / 25) % 2 * 1.5f, banked = s.Bank, heading = s.Track, turn = Laws.G * Tan(bank / D) / x.V;
+									if (k % 20 == 0)
+									{
+										for (int j = 0; j < heights.Length; j++)
+										{
+											heights[j] = Enumerable.Range(-1, 3).Max(e => ground(new Vector2(0, x.pos.y + (j - TerrainLaw.Behind + e / 3f) * TerrainLaw.Step * x.V))); heights[j] += TerrainFlight.Clear(9.1f, heights[j], wing, banked);
+											if (j < TerrainLaw.Behind) continue; float rate = Clamp(PlaneLaw.TurnGain * Laws.AngleError(heading, target), -turn, turn); if (bank == 0) rate = 0; heading += rate * TerrainLaw.Step; banked = MoveTowards(banked, Atan(rate * x.V / Laws.G), 0.3f * TerrainLaw.Step);
+										}
+										plan.Plan(heights, x.V, TerrainFlight.Push, pull, TerrainFlight.Slope(x.A));
+									}
+									if (k % 5 == 0) guard.Check(s, au, f[0], f[1], 0.6f * f[1], TerrainFlight.Slope(x.A), true, d => ground(x.pos + d));
+									if (guard.Active && !before) saves++; before = guard.Active;
+									float ps = guard.Active ? GuardLaw.Recover(s, au, f[0], f[1]).pitch : plan.Steer(s, au, TerrainFlight.Push, pull, x.V * 0.7f, x.V * 0.17f, dt); if (guard.Active) plan.Reset(s);
+									var (rs, _) = law.Track(s, au, bank == 0 ? 0 : target, Min(Max(bank, 20) / D, TerrainFlight.MaxBank(x.h - ground(x.pos), wing)), dt); sl.Cruise(x.V, V, x.A, x.A, 0.89f, dt); x.Fly(ps, rs, sl.Throttle);
+									float tip = x.h - ground(x.pos) - wing * Abs(Sin(x.ph)); least = Min(least, tip); if (t > 40 && ground(x.pos) == 0) { sum += x.h; n++; }
+									if (tip < 0) break;
+								}
+								Check(least > 0.5f && saves <= (bank == 0 || wrong < 1 ? 3 : 0), $"sea {name} plane {i} x{m} ({V:F0} m/s) bank {bank} wing {wing} stick x{wrong}: lower wing at least {least:F1} m up, {sum / Max(n, 1):F0} m high on average, {saves} saves");
+							}
 	}
 }

@@ -8,15 +8,17 @@ using UnityEngine;
 
 namespace SmoothAutopilot;
 
-[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.6.0")]
+[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.7.0")]
 [BepInDependency(OldAutopilot.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BaseUnityPlugin
 {
 	internal static ManualLogSource Log;
-	private static ConfigEntry<KeyCode> toggleKey, panelKey, holdKey, throttleKey, terrainKey, guardKey, leftKey, rightKey, higherKey, lowerKey, fasterKey, slowerKey;
+	private static ConfigEntry<KeyCode> toggleKey, panelKey, holdKey, throttleKey, terrainKey, guardKey, formationKey, leftKey, rightKey, higherKey, lowerKey, fasterKey, slowerKey;
 	internal static ConfigEntry<TurnDirection> HoldTurns;
+	internal static ConfigEntry<TurnDirection> FormationSide;
+	internal static ConfigEntry<FormationShape> Shape;
 	internal static ConfigEntry<bool> Guard;
-	internal static ConfigEntry<float> HoldMinutes, TerrainHeight, MaxClimb, MaxDescent, MaxBank, MaxThrottle, StickLimit;
+	internal static ConfigEntry<float> HoldMinutes, TerrainHeight, Spacing, DescentAngle, MaxClimb, MaxDescent, MaxBank, MaxThrottle, StickLimit;
 	private float heldSince, nextRepeat;
 
 	private void Awake()
@@ -28,6 +30,7 @@ public class Plugin : BaseUnityPlugin
 		throttleKey = Config.Bind("Keys", "Autothrottle", KeyCode.Minus, "Holds the speed you have now while you fly by hand. With the autopilot on, switches its speed hold on or off.");
 		terrainKey = Config.Bind("Keys", "Terrain following", KeyCode.K, "Follows the ground at the height set below, or goes back to holding the altitude.");
 		guardKey = Config.Bind("Keys", "GCAS", KeyCode.None, "Switches the ground collision avoidance on or off.");
+		formationKey = Config.Bind("Keys", "Formation", KeyCode.J, "Flies in formation with the friendly aircraft selected on the map, or with the nearest one. Press again to leave.");
 		leftKey = Config.Bind("Keys", "Heading left", KeyCode.LeftArrow, "Leaves the route. In a hold, changes the inbound heading.");
 		rightKey = Config.Bind("Keys", "Heading right", KeyCode.RightArrow, "Leaves the route. In a hold, changes the inbound heading.");
 		// 0.1.0 saved numpad keys as "Altitude up" and so on, which would win over new defaults under the same names.
@@ -37,10 +40,14 @@ public class Plugin : BaseUnityPlugin
 		slowerKey = Config.Bind("Keys", "Slower", KeyCode.DownArrow, "Also takes the throttle back after you moved it.");
 		HoldTurns = Config.Bind("Hold", "Turns", TurnDirection.Right, "Takes effect at once, also during a hold.");
 		HoldMinutes = Config.Bind("Hold", "Leg minutes", 1f, new ConfigDescription("Length of the straight legs. Takes effect at once, also during a hold.", new AcceptableValueRange<float>(0.5f, 10f)));
+		Shape = Config.Bind("Formation", "Shape", FormationShape.Wedge, "Wedge is beside and behind the leader, Column behind, Line beside. Takes effect at once.");
+		FormationSide = Config.Bind("Formation", "Side", TurnDirection.Right, "Your side of the leader in a wedge or line. Takes effect at once.");
+		Spacing = Config.Bind("Formation", "Spacing", 150f, new ConfigDescription("Metres.", new AcceptableValueRange<float>(50f, 2000f)));
 		Guard = Config.Bind("Terrain", "GCAS", true, "Pulls up when you are about to fly into the ground, also while you fly by hand. Off while the landing gear is down.");
-		TerrainHeight = Config.Bind("Terrain", "Terrain following height", 100f, new ConfigDescription("Metres above the ground.", new AcceptableValueRange<float>(30f, 1000f)));
+		TerrainHeight = Config.Bind("Terrain", "Terrain following height", 100f, new ConfigDescription("Metres above the ground. Below 30 only counts over the sea.", new AcceptableValueRange<float>(9f, 1000f)));
 		MaxClimb = Config.Bind("Limits", "Steepest climb", 10f, new ConfigDescription("Degrees.", new AcceptableValueRange<float>(1f, 45f)));
 		MaxDescent = Config.Bind("Limits", "Steepest descent", 10f, new ConfigDescription("Degrees.", new AcceptableValueRange<float>(1f, 45f)));
+		DescentAngle = Config.Bind("Limits", "Descent to waypoints", 5f, new ConfigDescription("Degrees. How steeply it descends to a waypoint with an altitude.", new AcceptableValueRange<float>(1f, 20f)));
 		MaxBank = Config.Bind("Limits", "Steepest bank", 30f, new ConfigDescription("Degrees. Lower for aircraft with a low G limit.", new AcceptableValueRange<float>(5f, 60f)));
 		MaxThrottle = Config.Bind("Limits", "Highest throttle", 0.89f, new ConfigDescription("1 also allows the afterburner, and a ship's flank speed.", new AcceptableValueRange<float>(0.1f, 1f)));
 		StickLimit = Config.Bind("Limits", "Stick movement that switches it off", 0.25f, new ConfigDescription("1 is full stick.", new AcceptableValueRange<float>(0.05f, 1f)));
@@ -62,6 +69,7 @@ public class Plugin : BaseUnityPlugin
 		}
 		if (Input.GetKeyDown(throttleKey.Value)) Flight.ToggleSpeed();
 		if (Input.GetKeyDown(terrainKey.Value)) Flight.ToggleTerrain();
+		if (Input.GetKeyDown(formationKey.Value)) Flight.ToggleFormation();
 		if (Input.GetKeyDown(guardKey.Value))
 		{
 			Guard.Value = !Guard.Value;
@@ -199,7 +207,7 @@ internal static class Flight
 				RouteMap.Hold.Inbound = value;
 				return;
 			}
-			CancelLanding();
+			CancelTask();
 			onRoute = false;
 			track = value;
 			TakeHeading();
@@ -210,7 +218,55 @@ internal static class Flight
 
 	internal static bool Landing => On && Autoland.On;
 
-	internal static bool Navigating => On && HeadingOn && !Landing && (onRoute || RouteMap.Holding);
+	// Whether waypoints decide the altitude and speed, where they have one.
+	private static bool vnav = true;
+	internal static bool Vnav
+	{
+		get => vnav;
+		set
+		{
+			vnav = value;
+			if (value && On && !Landing && !InFormation && Vertical.Mode != VerticalMode.Terrain) Vertical.Select(VerticalMode.Altitude, Read(aircraft));
+		}
+	}
+
+	// The next waypoint with an altitude, or with a speed, and the way to go to it.
+	private static Waypoint Next(System.Func<Waypoint, float> value, out float distance)
+	{
+		distance = 0f;
+		var here = aircraft.GlobalPosition();
+		var from = new Vector2(here.x, here.z);
+		foreach (var point in RouteMap.Points)
+		{
+			var to = new Vector2(point.x, point.z);
+			distance += Vector2.Distance(from, to);
+			from = to;
+			if (value(point) > 0f) return point;
+		}
+		return null;
+	}
+
+	private static bool descending;
+
+	// Sets the altitude and speed for the waypoints ahead.
+	private static void PlanRoute(in FlightState now)
+	{
+		descending = false;
+		if (ship || !Vnav || !onRoute || !HeadingOn) return;
+		if (Next(p => p.Speed, out float left) is { } fast && SpeedOn && Profile.SlowDown(now.Speed, fast.Speed, left))
+			speed = climbSpeed = useMach ? fast.Speed / SpeedOfSound : fast.Speed;
+		if (!AltitudeOn || Vertical.Mode == VerticalMode.Terrain || Next(p => p.Altitude, out left) is not { } high) return;
+		float angle = Plugin.DescentAngle.Value * Mathf.Deg2Rad;
+		if (Altitude != high.Altitude && Profile.Start(now, high.Altitude, left, angle)) Altitude = high.Altitude;
+		descending = Altitude == high.Altitude && now.Altitude > Altitude + 3f;
+		descent = descending ? Profile.Descend(now, Altitude, left, angle, 1.6f * now.Speed * Mathf.Sin(angle)) : 0f;
+	}
+
+	private static float descent;
+
+	internal static bool InFormation => On && Wingman.On;
+
+	internal static bool Navigating => On && HeadingOn && !Landing && !InFormation && (onRoute || RouteMap.Holding);
 
 	internal static void Toggle()
 	{
@@ -220,7 +276,8 @@ internal static class Flight
 
 	internal static void Select(VerticalMode mode)
 	{
-		CancelLanding();
+		CancelTask();
+		Vnav &= mode == VerticalMode.Terrain;
 		var now = Read(aircraft);
 		if (Vertical.Mode == VerticalMode.Terrain && mode == VerticalMode.Altitude) Altitude = now.Altitude;
 		TakeAltitude();
@@ -258,7 +315,7 @@ internal static class Flight
 
 	internal static void ToggleAltitude()
 	{
-		if (!On || ship || Landing) return;
+		if (!On || ship || Landing || InFormation) return;
 		if (!AltitudeOn)
 		{
 			Altitude = Read(aircraft).Altitude;
@@ -272,7 +329,7 @@ internal static class Flight
 
 	internal static void ToggleHeading()
 	{
-		if (!On || ship || Landing) return;
+		if (!On || ship || Landing || InFormation) return;
 		if (!HeadingOn)
 		{
 			track = Read(aircraft).Track;
@@ -305,17 +362,58 @@ internal static class Flight
 			Plugin.Say(problem);
 			return;
 		}
+		Wingman.Stop();
 		RouteMap.Hold = null;
 		onRoute = false;
 		TakeAltitude();
 		TakeHeading();
 		TakeThrottle();
+		Autoland.Landing.FarSpeed = Mathf.Max(Autoland.Landing.FarSpeed, TargetSpeed);
 		Plugin.Say($"Autoland: {Autoland.Name}");
 	}
 
-	// Goes back to holding altitude, heading and speed.
-	internal static void CancelLanding(bool say = true)
+	internal static void ToggleFormation()
 	{
+		if (InFormation) CancelTask();
+		else Join();
+	}
+
+	internal static void Join(bool next = false)
+	{
+		if (!On) Engage();
+		if (!On) return;
+		string problem = ship ? "Ships can't fly in formation" : Wingman.Join(aircraft, next);
+		if (problem != null)
+		{
+			Plugin.Say(problem);
+			return;
+		}
+		Autoland.Stop();
+		brake = 0f;
+		RouteMap.Hold = null;
+		onRoute = false;
+		TakeAltitude();
+		TakeHeading();
+		TakeThrottle();
+		Wingman.Law.Reset(Read(aircraft));
+		Plugin.Say($"Formation: following {Wingman.Name}");
+	}
+
+	// Ends a landing or a formation, and goes back to holding altitude, heading and speed.
+	internal static void CancelTask(bool say = true)
+	{
+		if (InFormation)
+		{
+			Wingman.Stop();
+			var here = Read(aircraft);
+			Altitude = here.Altitude;
+			track = here.Track;
+			if (!twoSpeeds) TargetSpeed = here.Speed;
+			plane.Reset(here);
+			Vertical.Select(VerticalMode.Altitude, here);
+			if (say) Plugin.Say("Formation <b>off</b>, holding altitude and heading");
+			return;
+		}
 		if (!Landing) return;
 		var now = Read(aircraft);
 		Altitude = Mathf.Max(now.Altitude, Autoland.SafeAltitude);
@@ -330,7 +428,7 @@ internal static class Flight
 
 	internal static void ToggleSpeed()
 	{
-		if (Landing) Plugin.Say("Autoland needs the throttle");
+		if (Landing || InFormation) Plugin.Say(Landing ? "Autoland needs the throttle" : "The formation needs the throttle");
 		else if (!On && !SpeedOn) EngageThrottle();
 		else if (AutoThrottle) Disengage("Autothrottle <b>off</b>");
 		else if (!SpeedOn) TakeThrottle();
@@ -372,10 +470,11 @@ internal static class Flight
 		{
 			if (Guarding) return "GCAS   PULLING UP";
 			if (Landing) return "AUTOPILOT   " + Autoland.Status;
+			if (InFormation) return "AUTOPILOT   " + Wingman.Status;
 			if (!On) return "AUTOTHROTTLE   " + SpeedStatus("SPD");
 			string heading = $"HDG {Mathf.Repeat(Mathf.Round(track * Mathf.Rad2Deg), 360f):000}";
 			if (RouteMap.Hold != null) heading = RouteMap.HoldText;
-			if (onRoute && !RouteMap.Holding) heading += $" ({RouteMap.Points.Count} to go)";
+			if (onRoute && !RouteMap.Holding) heading += $" ({RouteMap.Points.Count} to go{(Vnav && !ship && RouteMap.Points.Any(p => p.Altitude > 0f || p.Speed > 0f) ? ", VNAV" : "")})";
 			if (!HeadingOn) heading = "HDG manual";
 			string line = "AUTOPILOT   " + (ship ? "" : VerticalStatus) + heading;
 			string label = !twoSpeeds || ship ? "SPD" : Climbing ? "CLB" : "CRZ";
@@ -474,7 +573,7 @@ internal static class Flight
 			Plugin.Say(onRoute ? "Autopilot: leaving the hold, following your route" : "Autopilot: leaving the hold");
 			return;
 		}
-		CancelLanding(false);
+		CancelTask(false);
 		TakeHeading();
 		if (!onRoute) RouteMap.Points.Clear();
 		RouteMap.HoldAt(aircraft.GlobalPosition(), Read(aircraft).Track);
@@ -501,7 +600,7 @@ internal static class Flight
 	}
 
 	// By name, so that the mod also works without BOTE. BOTE puts this script on every ship the player can steer.
-	private static bool IsShip(Aircraft a) => a.GetComponent("ShipPartBridge") != null;
+	internal static bool IsShip(Aircraft a) => a.GetComponent("ShipPartBridge") != null;
 
 	internal static void Disengage(string message)
 	{
@@ -509,6 +608,7 @@ internal static class Flight
 		if (aircraft != null && aircraft.TryGetPilotPlayerState(out var state)) GiveThrottleBack(state);
 		On = SpeedOn = false;
 		Autoland.Stop();
+		Wingman.Stop();
 		brake = 0f;
 		aircraft = null;
 		if (message != null) Plugin.Say(message);
@@ -547,21 +647,30 @@ internal static class Flight
 	internal static void NudgeAltitude(int steps)
 	{
 		if (steps == 0 || ship) return;
-		if (Vertical.Mode == VerticalMode.Terrain && AltitudeOn && !Landing)
+		if (Vertical.Mode == VerticalMode.Terrain && AltitudeOn && !Landing && !InFormation)
 		{
 			float step = PlayerSettings.unitSystem == PlayerSettings.UnitSystem.Metric ? 10f : 50f / 3.28084f;
 			Plugin.TerrainHeight.Value = (Mathf.Round(Plugin.TerrainHeight.Value / step) + steps) * step;
 			return;
 		}
-		CancelLanding();
+		CancelTask();
 		TakeAltitude();
+		if (Navigating) Vnav = false;
 		float unit = PlayerSettings.unitSystem == PlayerSettings.UnitSystem.Metric ? 50f : 100f / 3.28084f;
 		Altitude = Mathf.Max((Mathf.Round(Altitude / unit) + steps) * unit, unit);
 	}
 
 	internal static void NudgeSpeed(int steps)
 	{
-		if (steps == 0 || Landing) return;
+		if (steps == 0 || InFormation || Landing && Autoland.Landing.Phase != LandingPhase.Pattern) return;
+		if (Navigating) Vnav = false;
+		// On the way to the approach, this changes how fast it flies there.
+		SetTarget(steps);
+		if (Landing) Autoland.Landing.FarSpeed = TargetSpeed;
+	}
+
+	private static void SetTarget(int steps)
+	{
 		if (useMach)
 		{
 			SetSpeed(UseClimbSpeed, true, (Mathf.Round(GetSpeed(UseClimbSpeed, true) * 100f) + steps) / 100f);
@@ -573,7 +682,7 @@ internal static class Flight
 
 	internal static void FollowRoute()
 	{
-		CancelLanding(false);
+		CancelTask(false);
 		TakeHeading();
 		onRoute = RouteMap.Points.Count > 0;
 	}
@@ -670,6 +779,7 @@ internal static class Flight
 		if (SpeedOn && (Mathf.Abs(state.simulatedThrottle - pilotThrottle) > 0.1f || OldAutopilot.HasThrottle))
 		{
 			// The pilot's lever already holds the new position, so don't write over it.
+			if (InFormation) CancelTask(false);
 			SpeedOn = false;
 			if (Landing)
 			{
@@ -684,12 +794,18 @@ internal static class Flight
 		if (Landing)
 		{
 			if (Autoland.Step(dt)) FlyLanding(now, LandingBank, dt);
-			else CancelLanding(false);
+			else CancelTask(false);
+			return;
+		}
+		if (InFormation)
+		{
+			FlyFormation(now, dt);
 			return;
 		}
 		float limit = bank;
 		if (HeadingOn && RouteMap.Holding) FlyHold(now, ref bank);
 		else if (HeadingOn && onRoute) Navigate(now, bank);
+		PlanRoute(now);
 		var input = aircraft.GetInputs();
 		if (ship)
 		{
@@ -708,8 +824,10 @@ internal static class Flight
 				Plugin.Log.LogInfo($"Altitude capture: {now.Altitude:F0} of {Altitude:F0} m, {now.ClimbRate:F1} m/s, speed {now.Speed:F0} to {TargetSpeed:F0} m/s");
 			}
 			var authority = PlaneAuthority(aircraft);
+			if (AltitudeOn && Vertical.Mode == VerticalMode.Terrain && past != null) bank = Mathf.Min(bank, TerrainFlight.MaxBank(now.Altitude - past[past.Length - 1], 0.5f * aircraft.definition.width));
 			if (HeadingOn) (input.roll, input.yaw) = plane.Track(now, authority, track, bank, dt);
 			if (AltitudeOn && Vertical.Mode == VerticalMode.Terrain) input.pitch = -FollowTerrain(now, authority, limit, dt);
+			else if (AltitudeOn && descending) input.pitch = -plane.Climb(now, authority, descent, dt);
 			else if (AltitudeOn) input.pitch = -Vertical.Step(plane, now, authority, Altitude, TargetSpeed, ClimbLimit(now, Plugin.MaxClimb.Value), now.Speed * Mathf.Sin(Plugin.MaxDescent.Value * Mathf.Deg2Rad), ClimbLimit(now, 45f), dt);
 		}
 		if (!SpeedOn) return;
@@ -790,7 +908,8 @@ internal static class Flight
 	{
 		plane.Reset(now);
 		terrain.Reset(now);
-		if (!AltitudeOn || ship || Vertical.Mode == VerticalMode.Terrain) return;
+		Wingman.Law.Reset(now);
+		if (InFormation || !AltitudeOn || ship || Vertical.Mode == VerticalMode.Terrain) return;
 		Altitude = Mathf.Max(Altitude, now.Altitude);
 		Vertical.Select(VerticalMode.Altitude, now);
 		Plugin.Say($"Ground ahead: now holding {UnitConverter.AltitudeReading(Altitude)}");
@@ -825,6 +944,7 @@ internal static class Flight
 		var (radius, leg) = HoldSize(aircraft);
 		var hold = RouteMap.Holding ? RouteMap.Hold.Copy() : null;
 		int next = 0;
+		float wing = 0.5f * aircraft.definition.width, banked = now.Bank, below = 0f;
 		for (int i = TerrainLaw.Behind; i < heights.Length; i++)
 		{
 			float distance = (i - TerrainLaw.Behind) * TerrainLaw.Step * speed, wide = 15f + 0.03f * distance, target = HeadingOn ? track : heading;
@@ -839,15 +959,39 @@ internal static class Flight
 				else if (RouteMap.Hold != null) hold = RouteMap.Hold.Copy();
 			}
 			if (HeadingOn && hold != null) target = hold.Track(position, heading, speed, radius, leg, PlaneLaw.TurnGain, true);
-			heading += Mathf.Clamp(PlaneLaw.TurnGain * Laws.AngleError(heading, target), -turn, turn) * TerrainLaw.Step;
+			float rate = Mathf.Clamp(PlaneLaw.TurnGain * Laws.AngleError(heading, target), -turn, turn);
+			heading += rate * TerrainLaw.Step;
 			position += TerrainLaw.Step * speed * new Vector2(Mathf.Sin(heading), Mathf.Cos(heading));
-			heights[i] += Plugin.TerrainHeight.Value;
+			if (i == TerrainLaw.Behind) below = heights[i];
+			heights[i] += TerrainFlight.Clear(Plugin.TerrainHeight.Value, heights[i], wing, banked);
+			// Rolls out of the bank it has now, or into the one for the turn.
+			banked = Mathf.MoveTowards(banked, Mathf.Atan(rate * speed / Laws.G), 0.3f * TerrainLaw.Step);
 		}
-		float below = heights[TerrainLaw.Behind] - Plugin.TerrainHeight.Value;
 		if (past == null) past = Enumerable.Repeat(below, TerrainLaw.Behind + 1).ToArray();
 		System.Array.Copy(past, 1, past, 0, past.Length - 1);
 		past[past.Length - 1] = below;
-		for (int i = 0; i < TerrainLaw.Behind; i++) heights[i] = past[i] + Plugin.TerrainHeight.Value;
+		for (int i = 0; i < TerrainLaw.Behind; i++) heights[i] = past[i] + TerrainFlight.Clear(Plugin.TerrainHeight.Value, past[i], wing, now.Bank);
+	}
+
+	private static void FlyFormation(in FlightState now, float dt)
+	{
+		// Leaders bank steeper than the autopilot's own limit, and a wingman has to keep up.
+		float bank = Mathf.Min(65f * Mathf.Deg2Rad, Mathf.Acos(1f / Mathf.Max(0.6f * aircraft.GetControlsFilter().flyByWire.gLimitPositive, 1.1f)));
+		string problem = Wingman.Step(aircraft, now, PlaneAuthority(aircraft), bank, dt, out var stick);
+		if (problem != null)
+		{
+			Plugin.Log.LogInfo($"Formation: ended, {problem}");
+			CancelTask(false);
+			Plugin.Say($"Formation <b>off</b>: {problem}");
+			return;
+		}
+		var input = aircraft.GetInputs();
+		input.pitch = -stick.pitch;
+		input.roll = stick.roll;
+		input.yaw = stick.yaw;
+		Climbing = false;
+		throttle.Approach(aircraft.rb.linearVelocity.magnitude, Wingman.Law.Speed, dryAccel, Plugin.MaxThrottle.Value, dt, 6f);
+		input.throttle = throttle.Throttle;
 	}
 
 	private static float brake;

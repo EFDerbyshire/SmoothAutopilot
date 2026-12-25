@@ -49,7 +49,7 @@ internal static class Autoland
 			if (airbase == null) return "LAND";
 			string phase = Landing.Phase switch
 			{
-				LandingPhase.Pattern => Landing.Waiting == null ? "approach" : $"another circle, {Landing.Waiting}",
+				LandingPhase.Pattern => Landing.Waiting == null ? $"approach at {UnitConverter.SpeedReading(Landing.Speed)}" : $"another circle, {Landing.Waiting}",
 				LandingPhase.Final => "final",
 				LandingPhase.Flare => "touching down",
 				LandingPhase.GoAround => "going around",

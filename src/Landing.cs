@@ -49,10 +49,13 @@ internal class Landing
 	internal static float StoppingDistance(float speed) => speed * speed / 12f + speed;
 
 	// +1 when the turn onto final goes right.
-	private float side = 1f, startHeight, startSpeed, inPhase, circled;
+	private float side = 1f, startHeight, inPhase, circled;
 	private bool caught, atDeck;
 	// How fast the runway turns, in radians a second.
 	private float turning, headingBefore, drift, acrossBefore;
+
+	// How fast it flies while it is still far from the approach.
+	internal float FarSpeed;
 
 	internal LandingPhase Phase { get; private set; }
 	internal int GoArounds { get; private set; }
@@ -136,7 +139,7 @@ internal class Landing
 		}
 		side = Cost(1f) <= Cost(-1f) ? 1f : -1f;
 		startHeight = Mathf.Max(s.Height, GateHeight);
-		startSpeed = s.Airspeed;
+		FarSpeed = s.Airspeed;
 		Enter(LandingPhase.Pattern);
 	}
 
@@ -239,7 +242,7 @@ internal class Landing
 				if (s.Height > 0.6f * GateHeight && inPhase > 10f)
 				{
 					startHeight = GateHeight;
-					startSpeed = PatternSpeed;
+					FarSpeed = PatternSpeed;
 					Enter(LandingPhase.Pattern);
 				}
 				break;
@@ -256,7 +259,8 @@ internal class Landing
 		float lead = ground / Radius / PlaneLaw.TurnGain * Mathf.Clamp01(1f - (distance / Radius - 1f) * 5f);
 		float turn = distance > Radius ? 0.5f * Pi + Mathf.Acos(Radius / distance) : 0.5f * Pi - Mathf.Min(2f * (1f - distance / Radius), 1f);
 		Track = bearing + side * (turn + lead);
-		Speed = Mathf.Clamp(startSpeed, PatternSpeed, Mathf.Sqrt(PatternSpeed * PatternSpeed + toGo));
+		// Slows down at 1.2 m/s2, and is done with it 8 seconds before the turn.
+		Speed = Mathf.Clamp(FarSpeed, PatternSpeed, Mathf.Sqrt(PatternSpeed * PatternSpeed + 2.4f * Mathf.Max(toGo - 8f * PatternSpeed, 0f)));
 
 		float left = Left(Mathf.Atan2(now.x, now.y), side), lowest = GateHeight + Slope * Radius * Mathf.Min(left, 0.5f * Pi);
 		Height = Mathf.Max(Mathf.Clamp(startHeight, GateHeight, GateHeight + 0.05f * toGo), s.Floor);

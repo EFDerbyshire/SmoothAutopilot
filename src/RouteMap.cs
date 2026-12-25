@@ -6,11 +6,20 @@ using UnityEngine.UI;
 
 namespace SmoothAutopilot;
 
+// A point of the route. Zero means it has no altitude (metres) or speed (m/s) of its own.
+internal class Waypoint
+{
+	internal readonly float x, z;
+	internal float Altitude, Speed;
+
+	internal Waypoint(GlobalPosition at) => (x, z) = (at.x, at.z);
+}
+
 // The route on the big map: right-click starts a new one, Shift + right-click adds a point, the hold key ends it in a hold.
 [HarmonyPatch(typeof(DynamicMap))]
 internal static class RouteMap
 {
-	internal static readonly List<GlobalPosition> Points = new();
+	internal static readonly List<Waypoint> Points = new();
 	private static readonly List<Vector2> corners = new();
 	private static readonly List<GameObject> lines = new();
 	private static readonly List<GameObject> markers = new();
@@ -74,9 +83,9 @@ internal static class RouteMap
 	{
 		if (owner == null || !SceneSingleton<DynamicMap>.i.TryGetCursorCoordinates(out var fix)) return;
 		var added = NewHold(fix, 0f);
-		var from = Points.Count > 0 ? Points[Points.Count - 1] : owner.GlobalPosition();
+		var from = Points.Count > 0 ? Points[Points.Count - 1] : new Waypoint(owner.GlobalPosition());
 		added.Inbound = Mathf.Round(Mathf.Atan2(fix.x - from.x, fix.z - from.z) * Mathf.Rad2Deg) * Mathf.Deg2Rad;
-		Points.Add(fix);
+		Points.Add(new Waypoint(fix));
 		OldAutopilot.ClearRoute();
 		if (Flight.On) Flight.FollowRoute();
 		Plugin.Say(HoldText);
@@ -97,8 +106,8 @@ internal static class RouteMap
 			Hold = null;
 		}
 		// A hold stays at the end of the route.
-		if (hold != null && !Holding && Points.Count > 0) Points.Insert(Points.Count - 1, position);
-		else Points.Add(position);
+		if (hold != null && !Holding && Points.Count > 0) Points.Insert(Points.Count - 1, new Waypoint(position));
+		else Points.Add(new Waypoint(position));
 		OldAutopilot.ClearRoute();
 		if (Flight.On) Flight.FollowRoute();
 	}

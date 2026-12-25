@@ -67,6 +67,15 @@ internal class PlaneLaw
 	internal static float LevelOff(float error) =>
 		Mathf.Sign(error) * Mathf.Min(0.12f * Mathf.Abs(error), Mathf.Sqrt(2f * 0.7f * ClimbAccel * Mathf.Abs(error)));
 
+	// How many seconds longer levelling off takes, to 10 m from the altitude, than keeping this climb rate until there.
+	internal static float LevelOffDelay(float rate)
+	{
+		const float a = 0.7f * ClimbAccel, soft = 2f * a / 0.12f;
+		rate = Mathf.Max(rate, 1.5f);
+		float last = Mathf.Min(rate, soft), start = rate < soft ? rate / 0.12f : rate * rate / (2f * a);
+		return (rate - last) / a + Mathf.Log(last / 1.2f) / 0.12f - start / rate;
+	}
+
 	// Returns stick, nose up positive.
 	internal float Altitude(in FlightState s, in Authority a, float target, float maxClimb, float maxDescent, float dt) =>
 		Climb(s, a, Mathf.Clamp(LevelOff(target - s.Altitude), -maxDescent, maxClimb), dt);
@@ -274,6 +283,31 @@ internal static class SpeedPlan
 {
 	// Whether to fly the climb speed: until 1000 ft to go. Changes of up to 1100 ft keep the cruise speed.
 	internal static bool Climbing(bool climbing, float altitudeError) => Mathf.Abs(altitudeError) > (climbing ? 305f : 335f);
+}
+
+// Flies to a waypoint's altitude and speed: climbs and speeds up at once, but descends and slows down just in time.
+internal static class Profile
+{
+	// Reaches the speed this many seconds early, to have time to settle.
+	private const float Early = 6f;
+	private const float Slowing = 0.7f;
+
+	private static float Path(float altitude, float distance, float speed, float angle) =>
+		altitude + Mathf.Tan(angle) * Mathf.Max(distance - (Early + PlaneLaw.LevelOffDelay(speed * Mathf.Sin(angle))) * speed, 0f);
+
+	internal static bool Start(in FlightState s, float altitude, float distance, float angle) =>
+		s.Altitude <= altitude || Path(altitude, distance, s.Speed, angle) <= s.Altitude + 3f * s.Speed * Mathf.Tan(angle);
+
+	// The climb rate for a descent that reaches the altitude at the waypoint.
+	internal static float Descend(in FlightState s, float altitude, float distance, float angle, float maxDescent)
+	{
+		float path = Path(altitude, distance, s.Speed, angle), slope = path > altitude ? s.Speed * Mathf.Sin(angle) : 0f;
+		float climb = Mathf.Clamp(0.15f * (path - s.Altitude) - slope, -maxDescent, 0f);
+		return Mathf.Max(climb, PlaneLaw.LevelOff(altitude - s.Altitude));
+	}
+
+	internal static bool SlowDown(float speed, float wanted, float distance) =>
+		speed <= wanted || distance < (speed * speed - wanted * wanted) / (2f * Slowing) + Early * speed;
 }
 
 internal static class Route

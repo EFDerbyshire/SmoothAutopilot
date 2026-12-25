@@ -15,7 +15,8 @@ internal static class Panel
 	private static bool open, typing, mouseTaken;
 	private static Rect window = new(40f, 300f, Width, 0f);
 	private static VerticalMode shownMode;
-	private static bool shownHold, shownSpeeds;
+	private static bool shownHold, shownSpeeds, shownFormation;
+	private static int shownPoints;
 	private static string editing, buffer = "";
 	private static Action<float> apply;
 
@@ -63,17 +64,23 @@ internal static class Panel
 		var before = GUI.matrix;
 		GUI.matrix = Matrix4x4.Scale(new Vector3(Scale, Scale, 1f));
 		if (Event.current.type == EventType.MouseDown && !window.Contains(Event.current.mousePosition)) Leave(true);
-		if (Event.current.type == EventType.Layout && (shownMode != Flight.Vertical.Mode || shownSpeeds != Flight.TwoSpeeds))
+		if (Event.current.type == EventType.Layout && (shownMode != Flight.Vertical.Mode || shownSpeeds != Flight.TwoSpeeds || shownFormation != Flight.InFormation))
 		{
 			// Unity only ever grows a window by itself.
 			shownMode = Flight.Vertical.Mode;
 			shownSpeeds = Flight.TwoSpeeds;
+			shownFormation = Flight.InFormation;
 			window.height = 0f;
 		}
-		bool hold = RouteMap.Hold != null;
+		bool hold = RouteMap.Hold != null || Listed > 0;
+		if (Event.current.type == EventType.Layout && shownPoints != Listed)
+		{
+			shownPoints = Listed;
+			window.height = 0f;
+		}
 		if (Event.current.type == EventType.Layout && shownHold != hold)
 		{
-			// The hold section opens on the left, so the rest stays where it is.
+			// The hold and route section opens on the left, so the rest stays where it is.
 			shownHold = hold;
 			window.x += hold ? -HoldWidth : HoldWidth;
 			window.width = window.height = 0f;
@@ -97,6 +104,7 @@ internal static class Panel
 		if (shownHold)
 		{
 			GUILayout.BeginVertical(GUI.skin.box, GUILayout.Width(HoldWidth - 10f));
+			if (shownPoints > 0) RouteContents();
 			if (RouteMap.Hold != null) HoldContents();
 			GUILayout.EndVertical();
 		}
@@ -108,6 +116,38 @@ internal static class Panel
 		// Clicking another control or a mode ending by itself also finishes the edit.
 		if (editing != null && pressed.type == EventType.Repaint && GUI.GetNameOfFocusedControl() != editing) Leave(true);
 		GUI.DragWindow();
+	}
+
+	// Rows in the list of waypoints. Ships have no altitude to set.
+	private static int Listed => GameManager.GetLocalAircraft(out _) && !Flight.IsShipNow ? Mathf.Min(RouteMap.Points.Count, 8) : 0;
+
+	private static void RouteContents()
+	{
+		bool metric = PlayerSettings.unitSystem == PlayerSettings.UnitSystem.Metric;
+		float feet = metric ? 1f : 3.28084f, knots = metric ? 3.6f : 1.94384f;
+		GUILayout.BeginHorizontal();
+		GUILayout.Label("ROUTE");
+		if (GUILayout.Button("VNAV", Style(Flight.Vnav))) Flight.Vnav = !Flight.Vnav;
+		GUILayout.EndHorizontal();
+		for (int i = 0; i < shownPoints; i++)
+		{
+			// The route can get shorter between two passes over the window.
+			var point = i < RouteMap.Points.Count ? RouteMap.Points[i] : null;
+			GUILayout.BeginHorizontal();
+			GUILayout.Label((i + 1).ToString(), GUILayout.Width(16f));
+			Field("alt" + i, point == null || point.Altitude <= 0f ? "" : (point.Altitude * feet).ToString("F0"), v => Set(point, Mathf.Max(v / feet, 0f), point.Speed), metric ? "m" : "ft", 58f, 20f);
+			Field("spd" + i, point == null || point.Speed <= 0f ? "" : (point.Speed * knots).ToString("F0"), v => Set(point, point.Altitude, Mathf.Max(v / knots, 0f)), metric ? "km/h" : "kt", 45f, 32f);
+			GUILayout.EndHorizontal();
+		}
+		if (RouteMap.Points.Count > shownPoints) GUILayout.Label($"and {RouteMap.Points.Count - shownPoints} more");
+	}
+
+	private static void Set(Waypoint point, float altitude, float speed)
+	{
+		if (point == null) return;
+		point.Altitude = altitude;
+		point.Speed = speed;
+		if (!Flight.Vnav) Flight.Vnav = true;
 	}
 
 	private static void HoldContents()
@@ -143,7 +183,7 @@ internal static class Panel
 
 	private static void MainContents()
 	{
-		bool on = Flight.On, landing = Flight.Landing, plane = on && !Flight.IsShipNow && !landing, metric = PlayerSettings.unitSystem == PlayerSettings.UnitSystem.Metric;
+		bool on = Flight.On, autoland = Flight.Landing, landing = autoland || Flight.InFormation, plane = on && !Flight.IsShipNow && !landing, metric = PlayerSettings.unitSystem == PlayerSettings.UnitSystem.Metric;
 		if (GUILayout.Button(on ? "ON" : "OFF", Style(on))) Flight.Toggle();
 
 		if (!on || !Flight.IsShipNow)
@@ -151,7 +191,7 @@ internal static class Panel
 			float feet = metric ? 1f : 3.28084f;
 			Row("ALT SEL", plane, () =>
 			{
-				Field("alt", (Flight.Altitude * feet).ToString("F0"), v => Flight.Altitude = v / feet, metric ? "m" : "ft");
+				Field("alt", (Flight.Altitude * feet).ToString("F0"), v => { Flight.Altitude = v / feet; if (Flight.Navigating) Flight.Vnav = false; }, metric ? "m" : "ft");
 				if (GUILayout.Button("HOLD", Style(on && Flight.AltitudeOn))) Flight.ToggleAltitude();
 			});
 			Row("MODE", plane, () =>
@@ -182,8 +222,8 @@ internal static class Panel
 		void SpeedField(bool climb)
 		{
 			string name = climb ? "clb" : "spd";
-			if (Flight.UseMach) Field(name, Flight.GetSpeed(climb, true).ToString("F2", CultureInfo.InvariantCulture), v => Flight.SetSpeed(climb, true, v), "Mach");
-			else Field(name, (Flight.GetSpeed(climb, false) * speedUnit).ToString("F0"), v => Flight.SetSpeed(climb, false, v / speedUnit), metric ? "km/h" : "kt");
+			if (Flight.UseMach) Field(name, Flight.GetSpeed(climb, true).ToString("F2", CultureInfo.InvariantCulture), v => { Flight.SetSpeed(climb, true, v); if (Flight.Navigating) Flight.Vnav = false; }, "Mach");
+			else Field(name, (Flight.GetSpeed(climb, false) * speedUnit).ToString("F0"), v => { Flight.SetSpeed(climb, false, v / speedUnit); if (Flight.Navigating) Flight.Vnav = false; }, metric ? "km/h" : "kt");
 		}
 		// Off, the speed hold still works as an autothrottle.
 		bool idle = !on && !Flight.AutoThrottle;
@@ -221,16 +261,48 @@ internal static class Panel
 		{
 			if (GUILayout.Button(Plugin.Guard.Value ? "ON" : "OFF", Style(Plugin.Guard.Value))) Plugin.Guard.Value = !Plugin.Guard.Value;
 		});
+		Row("FORMATION", true, () =>
+		{
+			if (GUILayout.Button("JOIN", Style(Flight.InFormation))) Flight.ToggleFormation();
+			GUI.enabled = Flight.InFormation;
+			if (GUILayout.Button("NEXT LEADER")) Flight.Join(true);
+		});
+		if (shownFormation)
+		{
+			Row("SHAPE", true, () =>
+			{
+				ShapeButton("WEDGE", FormationShape.Wedge);
+				ShapeButton("COLUMN", FormationShape.Column);
+				ShapeButton("LINE", FormationShape.Line);
+			});
+			Row("SPACING", true, () =>
+			{
+				Field("spacing", (Plugin.Spacing.Value * (metric ? 1f : 3.28084f)).ToString("F0"), v => Plugin.Spacing.Value = v / (metric ? 1f : 3.28084f), metric ? "m" : "ft");
+				GUI.enabled = Plugin.Shape.Value != FormationShape.Column;
+				SideButton("LEFT", TurnDirection.Left);
+				SideButton("RIGHT", TurnDirection.Right);
+			});
+		}
 		Row("AUTOLAND", true, () =>
 		{
-			if (GUILayout.Button("LAND", Style(landing)))
+			if (GUILayout.Button("LAND", Style(autoland)))
 			{
-				if (landing) Flight.CancelLanding();
+				if (autoland) Flight.CancelTask();
 				else Flight.Land();
 			}
-			GUI.enabled = landing;
+			GUI.enabled = autoland;
 			if (GUILayout.Button("NEXT AIRBASE")) Flight.Land(true);
 		});
+	}
+
+	private static void ShapeButton(string label, FormationShape shape)
+	{
+		if (GUILayout.Button(label, Style(Plugin.Shape.Value == shape))) Plugin.Shape.Value = shape;
+	}
+
+	private static void SideButton(string label, TurnDirection side)
+	{
+		if (GUILayout.Button(label, Style(Plugin.FormationSide.Value == side))) Plugin.FormationSide.Value = side;
 	}
 
 	private static void Row(string label, bool enabled, Action contents)
@@ -256,11 +328,11 @@ internal static class Panel
 		return style;
 	}
 
-	private static void Field(string name, string current, Action<float> set, string unit)
+	private static void Field(string name, string current, Action<float> set, string unit, float width = 75f, float unitWidth = 45f)
 	{
 		GUI.SetNextControlName(name);
-		string text = GUILayout.TextField(editing == name ? buffer : current, 8, GUILayout.Width(75f));
-		GUILayout.Label(unit, GUILayout.Width(45f));
+		string text = GUILayout.TextField(editing == name ? buffer : current, 8, GUILayout.Width(width));
+		GUILayout.Label(unit, GUILayout.Width(unitWidth));
 		if (GUI.GetNameOfFocusedControl() != name) return;
 		if (editing != name)
 		{
