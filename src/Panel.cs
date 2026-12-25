@@ -290,13 +290,22 @@ internal static class Panel
 		}
 		Row("AUTOLAND", true, () =>
 		{
-			if (GUILayout.Button("LAND", Style(autoland)))
+			if (GUILayout.Button("LAND", Style(Flight.OnRunway)))
 			{
-				if (autoland) Flight.CancelTask();
+				if (Flight.OnRunway) Flight.CancelTask();
 				else Flight.Land();
 			}
+			if (Flight.HasNozzles && GUILayout.Button("VERTICAL", Style(Flight.OnPad)))
+			{
+				if (Flight.OnPad) Flight.CancelTask();
+				else Flight.LandVertically();
+			}
 			GUI.enabled = autoland;
-			if (GUILayout.Button("NEXT AIRBASE")) Flight.Land(true);
+			if (GUILayout.Button("NEXT"))
+			{
+				if (Flight.OnPad) Flight.LandVertically(true);
+				else Flight.Land(true);
+			}
 		});
 	}
 

@@ -121,7 +121,7 @@ internal static class RouteMap
 			Hold = null;
 		}
 		corners.Clear();
-		if (Flight.Landing) corners.AddRange(Autoland.Path());
+		if (Flight.Landing) corners.AddRange(Flight.OnPad ? PadLanding.Path() : Autoland.Path());
 		else corners.AddRange(Points.Select(p => new Vector2(p.x, p.z)));
 		if (hold != null)
 		{

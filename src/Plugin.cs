@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SmoothAutopilot;
 
-[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.8.1")]
+[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.9.0")]
 [BepInDependency(OldAutopilot.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BaseUnityPlugin
 {
@@ -222,7 +222,9 @@ internal static class Flight
 
 	internal static bool HasNozzles => On && !ship && aircraft != null && Nozzles.Has(aircraft);
 
-	internal static bool Landing => On && Autoland.On;
+	internal static bool OnRunway => On && Autoland.On;
+	internal static bool OnPad => On && PadLanding.On;
+	internal static bool Landing => OnRunway || OnPad;
 
 	// Whether waypoints decide the altitude and speed, where they have one.
 	private static bool vnav = true;
@@ -368,6 +370,7 @@ internal static class Flight
 			Plugin.Say(problem);
 			return;
 		}
+		PadLanding.Stop();
 		Wingman.Stop();
 		RouteMap.Hold = null;
 		onRoute = false;
@@ -376,6 +379,29 @@ internal static class Flight
 		TakeThrottle();
 		Autoland.Landing.FarSpeed = Mathf.Max(Autoland.Landing.FarSpeed, TargetSpeed);
 		Plugin.Say($"Autoland: {Autoland.Name}");
+	}
+
+	// Lands straight down on the nearest helipad or runway, or on the next nearest one.
+	internal static void LandVertically(bool next = false)
+	{
+		if (!On) Engage();
+		if (!On) return;
+		string problem = ship ? "Ships can't land" : PadLanding.Start(aircraft, LandingBank, next);
+		if (problem != null)
+		{
+			Plugin.Say(problem);
+			return;
+		}
+		Autoland.Stop();
+		Wingman.Stop();
+		brake = 0f;
+		RouteMap.Hold = null;
+		onRoute = false;
+		TakeAltitude();
+		TakeHeading();
+		TakeThrottle();
+		Nozzles.ByHand = false;
+		Plugin.Say($"Vertical landing: {PadLanding.Name}");
 	}
 
 	internal static void ToggleFormation()
@@ -395,6 +421,7 @@ internal static class Flight
 			return;
 		}
 		Autoland.Stop();
+		PadLanding.Stop();
 		brake = 0f;
 		RouteMap.Hold = null;
 		onRoute = false;
@@ -422,14 +449,16 @@ internal static class Flight
 		}
 		if (!Landing) return;
 		var now = Read(aircraft);
-		Altitude = Mathf.Max(now.Altitude, Autoland.SafeAltitude);
+		bool vertical = OnPad;
+		Altitude = Mathf.Max(now.Altitude, vertical ? PadLanding.SafeAltitude : Autoland.SafeAltitude);
 		track = now.Track;
-		if (!twoSpeeds) TargetSpeed = Autoland.Landing.PatternSpeed;
+		if (!twoSpeeds || vertical) TargetSpeed = vertical ? now.Speed : Autoland.Landing.PatternSpeed;
 		Autoland.Stop();
+		PadLanding.Stop();
 		brake = 0f;
 		plane.Reset(now);
 		Vertical.Select(VerticalMode.Altitude, now);
-		if (say) Plugin.Say("Autoland <b>off</b>, holding altitude and heading");
+		if (say) Plugin.Say((vertical ? "Vertical landing" : "Autoland") + " <b>off</b>, holding altitude and heading");
 	}
 
 	internal static void ToggleSpeed()
@@ -475,8 +504,9 @@ internal static class Flight
 		get
 		{
 			if (Guarding) return "GCAS   PULLING UP";
-			if (Landing) return "AUTOPILOT   " + Autoland.Status;
+			if (OnRunway) return "AUTOPILOT   " + Autoland.Status;
 			string hanging = Nozzles.Flying ? $"   NOZ {Nozzles.Angle:F0}°" : "";
+			if (OnPad) return "AUTOPILOT   " + PadLanding.Status + hanging;
 			if (InFormation) return "AUTOPILOT   " + Wingman.Status + hanging;
 			if (!On) return "AUTOTHROTTLE   " + SpeedStatus("SPD");
 			string heading = $"HDG {Mathf.Repeat(Mathf.Round(track * Mathf.Rad2Deg), 360f):000}";
@@ -617,6 +647,7 @@ internal static class Flight
 		On = SpeedOn = false;
 		Nozzles.Stop();
 		Autoland.Stop();
+		PadLanding.Stop();
 		Wingman.Stop();
 		brake = 0f;
 		aircraft = null;
@@ -671,11 +702,11 @@ internal static class Flight
 
 	internal static void NudgeSpeed(int steps)
 	{
-		if (steps == 0 || InFormation || Landing && Autoland.Landing.Phase != LandingPhase.Pattern) return;
+		if (steps == 0 || InFormation || OnPad && PadLanding.Law.Phase != PadPhase.Transit || OnRunway && Autoland.Landing.Phase != LandingPhase.Pattern) return;
 		if (Navigating) Vnav = false;
 		// On the way to the approach, this changes how fast it flies there.
 		SetTarget(steps);
-		if (Landing) Autoland.Landing.FarSpeed = TargetSpeed;
+		if (OnRunway) Autoland.Landing.FarSpeed = TargetSpeed;
 	}
 
 	private static void SetTarget(int steps)
@@ -805,6 +836,12 @@ internal static class Flight
 
 		var now = Read(aircraft);
 		float dt = Time.fixedDeltaTime, bank = ship ? 0f : BankLimit(aircraft);
+		if (OnPad)
+		{
+			if (PadLanding.Step(TargetSpeed, dt)) FlyToPad(now, LandingBank, dt);
+			else CancelTask(false);
+			return;
+		}
 		if (Landing)
 		{
 			if (Autoland.Step(dt)) FlyLanding(now, LandingBank, dt);
@@ -1065,12 +1102,13 @@ internal static class Flight
 
 	private static Vector3 Flat(Vector3 v) => new(v.x, 0f, v.z);
 
-	private static void HangOnNozzles(in FlightState now, Vector3 wanted, Vector3 push, float heading, float dt)
+	private static void HangOnNozzles(in FlightState now, Vector3 wanted, Vector3 push, float heading, float dt, bool landing = false)
 	{
 		var velocity = aircraft.rb.linearVelocity;
 		var nose = aircraft.cockpit.xform.forward;
 		float alpha = Mathf.Min(8f, 0.7f * aircraft.GetControlsFilter().flyByWire.alphaLimiter) * Mathf.Deg2Rad;
-		Nozzles.Law.Least = Nozzles.Slowest(aircraft);
+		// A landing has already checked that it can hover.
+		Nozzles.Law.Least = landing ? 0f : Nozzles.Slowest(aircraft);
 		var (pitch, roll, yaw) = Nozzles.Law.Step(now, PlaneAuthority(aircraft), Nozzles.Read(), velocity, wanted, push, velocity - aircraft.GetWindVelocity(), Mathf.Atan2(nose.x, nose.z), heading, alpha, dt);
 		var input = aircraft.GetInputs();
 		input.pitch = -pitch;
@@ -1084,6 +1122,37 @@ internal static class Flight
 
 	// Steeper turns at landing speeds come too close to the stall.
 	private static float LandingBank => Mathf.Min(BankLimit(aircraft), 30f * Mathf.Deg2Rad);
+
+	private static void FlyToPad(FlightState now, float bank, float dt)
+	{
+		var law = PadLanding.Law;
+		var input = aircraft.GetInputs();
+		if (law.Cut)
+		{
+			// The wheels touch: let it sit down.
+			input.pitch = input.roll = input.yaw = 0f;
+			input.throttle = 0f;
+			input.brake = brake = 1f;
+			throttle.Reset(0f, 0f);
+			if (law.Phase == PadPhase.Landed) Disengage("Landed, autopilot <b>off</b>");
+			return;
+		}
+		brake = 0f;
+		bool wasSlow = Nozzles.Flying;
+		if (Nozzles.Choose(aircraft, law.Speed, true, now))
+		{
+			HangOnNozzles(now, law.Wanted, Vector3.zero, law.Course, dt, true);
+			return;
+		}
+		if (wasSlow) plane.Reset(now);
+		var authority = PlaneAuthority(aircraft);
+		var (roll, yaw) = plane.Track(now, authority, law.Track, bank, dt);
+		input.pitch = -plane.Altitude(now, authority, PadLanding.Altitude, ClimbLimit(now, Plugin.MaxClimb.Value), now.Speed * Mathf.Sin(Plugin.MaxDescent.Value * Mathf.Deg2Rad), dt);
+		input.roll = roll;
+		input.yaw = yaw;
+		throttle.Approach(now.Speed, law.Speed, dryAccel, Plugin.MaxThrottle.Value, dt, 5f, -4f);
+		input.throttle = throttle.Throttle;
+	}
 
 	private static void FlyLanding(FlightState now, float bank, float dt)
 	{

@@ -152,6 +152,8 @@ internal class SlowLaw
 		// When speeding up, everything moves to the wings, except what nozzles that can't point straight back lift anyway.
 		float reserve = Reserve * Mathf.InverseLerp(6f, 1f, new Vector2(wanted.x - velocity.x + air.x, wanted.z - velocity.z + air.z).magnitude - through);
 		if (jets.MinAngle > 0f) reserve = Mathf.Clamp(need.z * Mathf.Tan(jets.MinAngle * Mathf.Deg2Rad), reserve, 0.7f * most);
+		// Nozzles that turn past straight down only brake with thrust, and that lifts as well.
+		if (need.z < 0f && jets.MaxAngle > 95f) reserve = Mathf.Max(reserve, Mathf.Min(-need.z * Mathf.Tan((180f - jets.MaxAngle) * Mathf.Deg2Rad), 0.6f * most));
 		attack = Mathf.Clamp((need.y + lifted - reserve) / Mathf.Max(wing * square, 0.01f) - NoLift, -0.06f, alpha);
 
 		// The nose stays a little above the way it should fly, which changes no faster than the plane can. Once slow, leaning back helps the nozzles brake.
