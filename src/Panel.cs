@@ -256,6 +256,11 @@ internal static class Panel
 			if (GUILayout.Button("NAV", Style(Flight.Navigating))) Flight.ToggleNav();
 		});
 		if (on && Flight.IsShipNow) return;
+		if (Flight.HasNozzles) Row("NOZZLES", !landing, () =>
+		{
+			if (GUILayout.Button("AUTO", Style(!Nozzles.ByHand))) Nozzles.ByHand = false;
+			if (GUILayout.Button("BY HAND", Style(Nozzles.ByHand)) && !Nozzles.Flying) Nozzles.ByHand = true;
+		});
 		Row("BANK LIMIT", true, () => Field("bank", Plugin.MaxBank.Value.ToString("F0"), v => Plugin.MaxBank.Value = v, "°"));
 		Row("GCAS", true, () =>
 		{

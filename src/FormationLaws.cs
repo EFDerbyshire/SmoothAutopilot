@@ -18,6 +18,10 @@ internal class FormationLaw
 	internal float Speed { get; private set; }
 	internal float Off { get; private set; }
 	internal float Ahead { get; private set; }
+	// For planes that hang on their nozzles: the velocity to fly, how it changes, and which way to point.
+	internal Vector3 Wanted { get; private set; }
+	internal Vector3 Change { get; private set; }
+	internal float Heading { get; private set; }
 
 	internal void Reset(in FlightState s)
 	{
@@ -34,8 +38,6 @@ internal class FormationLaw
 		return shape switch { FormationShape.Column => new(0f, -spacing), FormationShape.Line => new(side, 0f), _ => new(side, -spacing) };
 	}
 
-	private static float Closing(float distance, float gain, float accel) => Mathf.Sign(distance) * Mathf.Min(gain * Mathf.Abs(distance), Mathf.Sqrt(2f * accel * Mathf.Abs(distance)));
-
 	// Quicker while it is still far behind or ahead, the same as ever in formation and when changing its shape.
 	private static float CatchUp(float distance) => Mathf.Sign(distance) * Mathf.Min(Mathf.Max(0.1f * Mathf.Abs(distance), 0.2f * Mathf.Abs(distance) - 5f), Mathf.Sqrt(2.4f * Mathf.Abs(distance)));
 
@@ -43,8 +45,8 @@ internal class FormationLaw
 	internal static float MaxBank(float speed, float limit, float corner) =>
 		Mathf.Min(65f * Mathf.Deg2Rad, Mathf.Acos(1f / Mathf.Max(0.6f * limit * Mathf.Min(speed * speed / (corner * corner), 1f), 1.1f)));
 
-	// `floor` is the lowest safe height. Returns stick, nose up and right positive, and the turn rate for the rudder.
-	internal (float pitch, float roll, float yaw) Step(in FlightState s, in Authority a, Vector3 me, Vector3 leader, Vector3 velocity, Vector2 slot, float floor, float slowest, float fastest, float maxBank, float dt)
+	// `floor` is the lowest safe height, `facing` is where the leader's nose points, for when it hovers. Returns stick, nose up and right positive, and the turn rate for the rudder.
+	internal (float pitch, float roll, float yaw) Step(in FlightState s, in Authority a, Vector3 me, Vector3 leader, Vector3 velocity, Vector2 slot, float floor, float slowest, float fastest, float maxBank, float dt, Vector3 facing = default)
 	{
 		float pace = Mathf.Max(new Vector2(velocity.x, velocity.z).magnitude, 1f), speed = Mathf.Max(s.Speed, 20f);
 		if (!started) before = velocity;
@@ -52,8 +54,9 @@ internal class FormationLaw
 		acceleration = started ? acceleration + (change - acceleration) * dt / 0.4f : Vector3.zero;
 		before = velocity;
 		started = true;
-		Vector3 ahead = new Vector3(velocity.x, 0f, velocity.z) / pace, right = new(ahead.z, 0f, -ahead.x);
-		turn = Mathf.Clamp(Vector3.Dot(acceleration, right) / pace, -0.4f, 0.4f);
+		float hovering = facing == default ? 0f : Mathf.InverseLerp(15f, 5f, pace);
+		Vector3 ahead = Vector3.Normalize(new Vector3(velocity.x, 0f, velocity.z) / pace + 3f * hovering * facing), right = new(ahead.z, 0f, -ahead.x);
+		turn = Mathf.Clamp(Vector3.Dot(acceleration, right) / pace, -0.4f, 0.4f) * (1f - hovering);
 
 		var way = leader + slot.x * right + slot.y * ahead - me;
 		float across = Vector3.Dot(way, right), along = Vector3.Dot(way, ahead), apart = Mathf.Sqrt(across * across + along * along), spacing = slot.magnitude;
@@ -66,7 +69,10 @@ internal class FormationLaw
 		Ahead = -along;
 
 		var place = velocity + turn * (slot.y * right - slot.x * ahead);
-		var wanted = place + Closing(across, 0.15f, 1.5f) * right + CatchUp(along) * ahead;
+		var wanted = place + SlowLaw.Closing(across, 0.15f, 1.5f) * right + CatchUp(along) * ahead;
+		Wanted = place + SlowLaw.Closing(across, 0.15f, 0.8f) * right + SlowLaw.Closing(along, 0.12f, 0.6f) * ahead + SlowLaw.Closing(height, 0.3f, 1f) * Vector3.up;
+		Change = Vector3.ClampMagnitude(acceleration, 4f);
+		Heading = Mathf.Atan2(ahead.x, ahead.z);
 		var flat = new Vector2(wanted.x, wanted.z);
 		// Never turns around to wait: slows down instead.
 		float onward = Vector3.Dot(wanted, ahead);

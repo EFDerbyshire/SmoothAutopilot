@@ -6,8 +6,6 @@ namespace SmoothAutopilot;
 // Finds a leader for `FormationLaw` and reads what it needs from the game. Flight steers.
 internal static class Wingman
 {
-	private const float GroundMargin = 60f;
-
 	internal static readonly FormationLaw Law = new();
 	internal static bool On => leader is not null;
 
@@ -31,13 +29,10 @@ internal static class Wingman
 
 	private static string Side => Plugin.FormationSide.Value == TurnDirection.Right ? "right" : "left";
 
-	// The speed at which the wings only just carry the plane, for its weight now.
-	private static float Slowest(Aircraft a) => Mathf.Sqrt(Mathf.Clamp(a.GetMass() / a.definition.aircraftInfo.maxWeight, 0.2f, 1f)) * a.GetAircraftParameters().landingSpeed;
-
 	// `next` picks the next nearest leader. Otherwise the one selected on the map, or the nearest. Returns what is wrong, or null.
 	internal static string Join(Aircraft a, bool next)
 	{
-		float slowest = Slowest(a);
+		float slowest = Nozzles.Slowest(a);
 		var here = a.transform.position;
 		var others = a.NetworkHQ == null ? new() : a.NetworkHQ.GetActiveAircraft(false).Where(o => o != null && o != a && !o.disabled && o.radarAlt > 30f && o.GetComponent("ShipPartBridge") == null)
 			.OrderBy(o => (o.transform.position - here).sqrMagnitude).ToList();
@@ -67,8 +62,8 @@ internal static class Wingman
 	{
 		stick = default;
 		if (leader == null || leader.disabled) return "the leader is gone";
-		if (leader.radarAlt < 150f && leader.gearState == LandingGear.GearState.LockedExtended) return "the leader is landing";
-		float slowest = Slowest(a);
+		if (leader.radarAlt < (Nozzles.Flying ? 25f : 150f) && leader.gearState == LandingGear.GearState.LockedExtended) return "the leader is landing";
+		float slowest = Nozzles.Slowest(a);
 		if (leader.speed < slowest && Law.Ahead > Mathf.Max(300f, 2f * Plugin.Spacing.Value)) return TooSlow(leader, slowest);
 
 		// Against the ground, because wind moves both the same way.
@@ -84,11 +79,11 @@ internal static class Wingman
 			for (int side = -60; side <= 60; side += 30)
 			{
 				var way = Quaternion.Euler(0f, side, 0f) * velocity;
-				for (float t = 0f; t <= 8f; t += 0.5f) floor = Mathf.Max(floor, Ground.Height(new Vector2(me.x + t * way.x, me.z + t * way.z)) + GroundMargin);
+				for (float t = 0f; t <= 8f; t += 0.5f) floor = Mathf.Max(floor, Ground.Height(new Vector2(me.x + t * way.x, me.z + t * way.z)) + (Nozzles.Flying ? 25f : 60f));
 			}
 		}
 		var slot = FormationLaw.Slot(Plugin.Shape.Value, Plugin.FormationSide.Value == TurnDirection.Right, Plugin.Spacing.Value);
-		stick = Law.Step(now, authority, me, place, leader.rb.linearVelocity, slot, floor, slowest, 1000f, maxBank, dt);
+		stick = Law.Step(now, authority, me, place, leader.rb.linearVelocity, slot, floor, slowest, 1000f, maxBank, dt, new Vector3(leader.transform.forward.x, 0f, leader.transform.forward.z).normalized);
 		return null;
 	}
 }

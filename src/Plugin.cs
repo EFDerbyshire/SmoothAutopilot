@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SmoothAutopilot;
 
-[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.7.1")]
+[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.8.0")]
 [BepInDependency(OldAutopilot.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BaseUnityPlugin
 {
@@ -220,6 +220,8 @@ internal static class Flight
 
 	internal static float Track => track;
 
+	internal static bool HasNozzles => On && !ship && aircraft != null && Nozzles.Has(aircraft);
+
 	internal static bool Landing => On && Autoland.On;
 
 	// Whether waypoints decide the altitude and speed, where they have one.
@@ -360,7 +362,7 @@ internal static class Flight
 	{
 		if (!On) Engage();
 		if (!On) return;
-		string problem = ship ? "Ships can't land" : Autoland.Start(aircraft, LandingBank, next);
+		string problem = ship ? "Ships can't land" : Nozzles.Flying ? "Too slow for a normal landing: fly faster first" : Autoland.Start(aircraft, LandingBank, next);
 		if (problem != null)
 		{
 			Plugin.Say(problem);
@@ -474,7 +476,8 @@ internal static class Flight
 		{
 			if (Guarding) return "GCAS   PULLING UP";
 			if (Landing) return "AUTOPILOT   " + Autoland.Status;
-			if (InFormation) return "AUTOPILOT   " + Wingman.Status;
+			string hanging = Nozzles.Flying ? $"   NOZ {Nozzles.Angle:F0}°" : "";
+			if (InFormation) return "AUTOPILOT   " + Wingman.Status + hanging;
 			if (!On) return "AUTOTHROTTLE   " + SpeedStatus("SPD");
 			string heading = $"HDG {Mathf.Repeat(Mathf.Round(track * Mathf.Rad2Deg), 360f):000}";
 			if (RouteMap.Hold != null) heading = RouteMap.HoldText;
@@ -482,7 +485,7 @@ internal static class Flight
 			if (!HeadingOn) heading = "HDG manual";
 			string line = "AUTOPILOT   " + (ship ? "" : VerticalStatus) + heading;
 			string label = !twoSpeeds || ship ? "SPD" : Climbing ? "CLB" : "CRZ";
-			return line + "   " + (SpeedOn ? SpeedStatus(label) : "SPD manual");
+			return line + "   " + (SpeedOn ? SpeedStatus(label) : "SPD manual") + hanging;
 		}
 	}
 
@@ -562,6 +565,7 @@ internal static class Flight
 		speedsFor = a;
 		TakeThrottle();
 		On = AltitudeOn = HeadingOn = true;
+		Nozzles.ByHand = false;
 		OldAutopilot.SwitchOff();
 		Plugin.Say(RouteMap.Holding ? "Autopilot <b>on</b>, back to your hold" : onRoute ? "Autopilot <b>on</b>, following your route" : "Autopilot <b>on</b>");
 	}
@@ -599,8 +603,8 @@ internal static class Flight
 		if (a.pilots[0].pilotType is Pilot.PilotType.Helo or Pilot.PilotType.Tiltwing) return "The autopilot can't fly helicopters or tiltwings yet";
 		if (!a.GetControlsFilter().flyByWire.Enabled) return "The autopilot can't fly this aircraft: it has no fly-by-wire";
 		if (a.IsAutoHoverEnabled()) return "Switch auto hover off first";
-		if (a.radarAlt < 20f) return "Too low for the autopilot";
-		return a.speed < 0.8f * a.GetAircraftParameters().landingSpeed ? "Too slow for the autopilot" : null;
+		if (a.radarAlt < (Nozzles.Has(a) ? 5f : 20f)) return "Too low for the autopilot";
+		return !Nozzles.Has(a) && a.speed < 0.8f * a.GetAircraftParameters().landingSpeed ? "Too slow for the autopilot" : null;
 	}
 
 	// By name, so that the mod also works without BOTE. BOTE puts this script on every ship the player can steer.
@@ -611,6 +615,7 @@ internal static class Flight
 		if (!On && !SpeedOn) return;
 		if (aircraft != null && aircraft.TryGetPilotPlayerState(out var state)) GiveThrottleBack(state);
 		On = SpeedOn = false;
+		Nozzles.Stop();
 		Autoland.Stop();
 		Wingman.Stop();
 		brake = 0f;
@@ -696,7 +701,7 @@ internal static class Flight
 		bool ship = Flight.ship && aircraft == Flight.aircraft;
 		var body = aircraft.cockpit.xform;
 		var spin = body.InverseTransformDirection(aircraft.CockpitRB().angularVelocity);
-		Vector3 velocity = aircraft.rb.linearVelocity, along = ship ? aircraft.transform.forward : velocity;
+		Vector3 velocity = aircraft.rb.linearVelocity, along = ship || velocity.x * velocity.x + velocity.z * velocity.z < 64f ? aircraft.transform.forward : velocity;
 		return new FlightState
 		{
 			Speed = ship ? Vector3.Dot(velocity, along) : aircraft.speed,
@@ -790,6 +795,11 @@ internal static class Flight
 				Disengage("Autopilot <b>off</b>: you have control");
 				return;
 			}
+			if (Nozzles.Flying)
+			{
+				Disengage("Autopilot <b>off</b>: you have control");
+				return;
+			}
 			Plugin.Say("Autopilot: speed is manual");
 		}
 
@@ -810,6 +820,16 @@ internal static class Flight
 		if (HeadingOn && RouteMap.Holding) FlyHold(now, ref bank);
 		else if (HeadingOn && onRoute) Navigate(now, bank);
 		PlanRoute(now);
+		if (!ship)
+		{
+			bool wasSlow = Nozzles.Flying, slow = Nozzles.Choose(aircraft, TargetSpeed, AltitudeOn && HeadingOn && SpeedOn, now);
+			if (slow)
+			{
+				FlySlowly(now, wasSlow, dt);
+				return;
+			}
+			if (wasSlow) plane.Reset(now);
+		}
 		var input = aircraft.GetInputs();
 		if (ship)
 		{
@@ -865,7 +885,7 @@ internal static class Flight
 		var a = state.pilot.aircraft;
 		float time = Time.timeSinceLevelLoad;
 		if (!Plugin.Guard.Value || a == null || a.disabled || Landing || IsShip(a) || a.pilots[0].pilotType is Pilot.PilotType.Helo or Pilot.PilotType.Tiltwing
-			|| !a.GetControlsFilter().flyByWire.Enabled || a.gearState != LandingGear.GearState.LockedRetracted || a.IsAutoHoverEnabled() || OldAutopilot.HasGuard
+			|| Nozzles.Flying || !a.GetControlsFilter().flyByWire.Enabled || a.gearState != LandingGear.GearState.LockedRetracted || a.IsAutoHoverEnabled() || OldAutopilot.HasGuard
 			// Slower than this, it may be hovering on its nozzles.
 			|| a.speed < a.GetAircraftParameters().landingSpeed)
 		{
@@ -990,12 +1010,67 @@ internal static class Flight
 			Plugin.Say($"Formation <b>off</b>: {problem}");
 			return;
 		}
+		bool wasSlow = Nozzles.Flying;
+		if (Nozzles.Choose(aircraft, Wingman.Law.Speed, true, now))
+		{
+			HangOnNozzles(now, Wingman.Law.Wanted, Wingman.Law.Change, Wingman.Law.Heading, dt);
+			return;
+		}
+		if (wasSlow) Wingman.Law.Reset(now);
 		var input = aircraft.GetInputs();
 		input.pitch = -stick.pitch;
 		input.roll = stick.roll;
 		input.yaw = stick.yaw;
 		Climbing = false;
 		throttle.Approach(aircraft.rb.linearVelocity.magnitude, Wingman.Law.Speed, dryAccel, Plugin.MaxThrottle.Value, dt, 6f);
+		input.throttle = throttle.Throttle;
+	}
+
+	private static float course, floor, nextLook;
+
+	// The normal modes at speeds where the wings no longer carry the plane.
+	private static void FlySlowly(in FlightState now, bool before, float dt)
+	{
+		if (!before) course = now.Track;
+		Climbing = false;
+		var velocity = aircraft.rb.linearVelocity;
+		nextLook -= dt;
+		if (nextLook <= 0f)
+		{
+			nextLook = 0.5f;
+			var here = aircraft.GlobalPosition();
+			floor = 0f;
+			for (float t = 0f; t <= 10f; t += 0.5f) floor = Mathf.Max(floor, Ground.Height(new Vector2(here.x + t * velocity.x, here.z + t * velocity.z)));
+		}
+		course += Mathf.Clamp(Laws.AngleError(course, track), -1f, 1f) * Mathf.Min(0.35f, 2f / Mathf.Max(now.Speed, 5f)) * dt;
+		bool terrain = Vertical.Mode == VerticalMode.Terrain;
+		float error = (terrain ? floor + Plugin.TerrainHeight.Value : Altitude) - now.Altitude, climb = SlowLaw.Closing(error, 0.3f, 1f);
+		if (Vertical.Mode == VerticalMode.VerticalSpeed)
+		{
+			float rate = Vertical.ClimbRate;
+			if (Mathf.Abs(error) < 5f) Vertical.Select(VerticalMode.Altitude, now);
+			else climb = rate * error > 0f ? Mathf.Sign(rate) * Mathf.Min(Mathf.Abs(rate), Mathf.Abs(climb)) : rate;
+		}
+		else if (descending) climb = descent;
+		// Never lower than 20 m above what lies ahead.
+		climb = Mathf.Clamp(Mathf.Max(climb, SlowLaw.Closing(floor + 20f - now.Altitude, 0.3f, 1f)), -6f, 6f);
+		float speed = Mathf.Max(TargetSpeed, Nozzles.Slowest(aircraft));
+		HangOnNozzles(now, speed * new Vector3(Mathf.Sin(course), 0f, Mathf.Cos(course)) + climb * Vector3.up + Flat(aircraft.GetWindVelocity()), Vector3.zero, course, dt);
+	}
+
+	private static Vector3 Flat(Vector3 v) => new(v.x, 0f, v.z);
+
+	private static void HangOnNozzles(in FlightState now, Vector3 wanted, Vector3 push, float heading, float dt)
+	{
+		var velocity = aircraft.rb.linearVelocity;
+		var nose = aircraft.cockpit.xform.forward;
+		float alpha = Mathf.Min(8f, 0.7f * aircraft.GetControlsFilter().flyByWire.alphaLimiter) * Mathf.Deg2Rad;
+		var (pitch, roll, yaw) = Nozzles.Law.Step(now, PlaneAuthority(aircraft), Nozzles.Read(), velocity, wanted, push, velocity - aircraft.GetWindVelocity(), Mathf.Atan2(nose.x, nose.z), heading, alpha, dt);
+		var input = aircraft.GetInputs();
+		input.pitch = -pitch;
+		input.roll = roll;
+		input.yaw = yaw;
+		throttle.Reset(now.Speed, Nozzles.Move(input));
 		input.throttle = throttle.Throttle;
 	}
 
@@ -1139,9 +1214,18 @@ internal static class PilotPatches
 	{
 		Flight.Throttle(__instance.controlInputs);
 		// The game moves nozzles and reverse thrust with the same arrow keys.
-		if ((!Flight.On && !Flight.AutoThrottle) || !Plugin.SpeedKeyDown) return;
+		if ((!Flight.On && !Flight.AutoThrottle) || (!Plugin.SpeedKeyDown && !Nozzles.Flying)) return;
 		int turn = Plugin.NozzleKeys;
-		if (turn != 0) Nozzles.TakeOver(__instance.pilot.aircraft);
+		if (turn != 0 && Nozzles.Flying)
+		{
+			Plugin.Say("The autopilot needs the nozzles at this speed");
+			turn = 0;
+		}
+		if (turn != 0)
+		{
+			Nozzles.ByHand = true;
+			Nozzles.TakeOver(__instance.pilot.aircraft);
+		}
 		__instance.controlInputs.customAxis1 = Mathf.Clamp01(__state + turn * Time.deltaTime);
 	}
 }

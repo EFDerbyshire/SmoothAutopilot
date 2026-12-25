@@ -69,6 +69,7 @@ var landers = new (string, int, float, float, float)[] { ("coin", 0, 45, 2, 0.5f
 	("delta", 12, 119, 0.8f, 0.8f), ("slow roll", 12, 119, 0.5f, 1.2f), ("quick roll", 12, 119, 4, 0.3f) };
 
 if (args.Length > 0 && args[0] == "way") { WaypointTest.Run(Check, frames, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
+if (args.Length > 0 && args[0] == "slow") { SlowTest.Run(Check, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
 if (args.Length > 0 && args[0] == "form") { FormationTest.Run(Check, frames, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
 if (args.Length == 0 || args[0] != "terrain") foreach (var upset in new[] { "", "strong engine", "weak engine", "gusts", "blocked", "no wire", "ship turns", "wrong deck speed", "wrong authority", "hill" })
 foreach (var (name, plane, va, ra, rl2) in landers)
