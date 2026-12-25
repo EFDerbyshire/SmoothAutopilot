@@ -24,6 +24,8 @@ internal class PadLaw
 	internal float Speed { get; private set; }
 	internal bool Gear { get; private set; }
 	internal bool Cut => touched > 0f;
+	// Goes down nearly level, so that the nose wheel touches soon after the others.
+	internal const float Level = 2.5f * Mathf.Deg2Rad;
 
 	// `flying` is the speed at which the wings carry the plane. `course` is the way to come in, or null when any way will do.
 	internal PadLaw(float flying, float bank, Vector3 from, float? course)
@@ -44,6 +46,23 @@ internal class PadLaw
 	// Far enough to slow down from flying speed, and to finish the turn first.
 	internal float Gate => 1.21f * flying * flying / (2f * Braking) + 2.5f * 1.44f * flying * flying / (Laws.G * Mathf.Tan(bank));
 	internal Vector3 GatePoint => -Gate * Way(Course);
+
+	// The lowest safe height on the way in. `ground` gives the height of the ground and buildings at a point, seen from the spot.
+	internal static float Floor(Vector3 from, Vector3 velocity, PadPhase phase, System.Func<Vector2, float> ground)
+	{
+		Vector2 here = new(from.x, from.z), over = new(velocity.x, velocity.z);
+		float reach = here.magnitude, highest = -1000f;
+		var along = reach > 1f ? -here / reach : Vector2.up;
+		Vector2 aside = new(along.y, -along.x);
+		// Everything the wings pass over close to the spot, and just behind the plane until the tail is past it.
+		if (reach > 15f) for (float d = 0f; d <= Mathf.Min(reach + 25f, 300f); d += 8f)
+			for (float w = -20f; w <= 20f; w += 10f) highest = Mathf.Max(highest, ground(-d * along + w * aside));
+		highest += 12f;
+		// Further out, the next 20 seconds.
+		for (float t = 0f; t <= 20f && t * over.magnitude < reach - 200f; t += 0.5f)
+			for (float w = -20f; w <= 20f; w += 20f) highest = Mathf.Max(highest, ground(here + t * over + w * aside) + (phase == PadPhase.Transit ? 100f : 30f));
+		return highest;
+	}
 
 	// `velocity` is against the ground and `moving` is that of the spot. `floor` is the lowest safe height on the way,
 	// `contact` whether a wheel touches, `blocked` whether something else stands there.
@@ -99,7 +118,7 @@ internal class PadLaw
 		else if (Phase != PadPhase.Landed) touched = 0f;
 		if (touched > 1.5f) Phase = PadPhase.Landed;
 
-		Height = Mathf.Max(Stop + Slope * Mathf.Max(reach - 15f, 0f), reach > 60f ? floor : 0f);
+		Height = Mathf.Max(Stop + Slope * Mathf.Max(reach - 15f, 0f), floor);
 		// Too fast: stay higher until it has slowed down.
 		Height += 2f * Mathf.Max(speed - to.magnitude - 5f, 0f);
 		float slope = Phase == PadPhase.Approach && from.y < Height + 20f && Height > floor ? -Slope * Vector3.Dot(over, ahead) : 0f;

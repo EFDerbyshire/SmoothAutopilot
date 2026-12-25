@@ -73,7 +73,7 @@ internal static class PadLanding
 		var query = new RunwayQuery { RunwayType = RunwayQueryType.Landing, MinSize = a.definition.length, TailHook = a.weaponManager.HasTailHook() };
 		var here = a.transform.position;
 		var bases = a.NetworkHQ == null ? new() : a.NetworkHQ.GetAirbases().Where(b => b != null && !b.disabled)
-			.Select(b => (b, pad: b.verticalLandingPoints.Where(p => p.point != null && p.IsAvailable() && p.IsSuitable(query) && !p.IsOccupied(a)).OrderBy(p => (p.point.position - here).sqrMagnitude).FirstOrDefault()))
+			.Select(b => (b, pad: b.verticalLandingPoints.Where(p => p.point != null && p.IsAvailable() && p.IsSuitable(query) && !p.IsOccupied(a) && Open(p)).OrderBy(p => (p.point.position - here).sqrMagnitude).FirstOrDefault()))
 			.Select(x => (x.b, x.pad, strip: x.pad == null ? x.b.RequestLanding(a, query) : null)).Where(x => x.pad != null || x.strip.HasValue)
 			.OrderBy(x => ((x.pad != null ? x.pad.point.position : x.b.center.position) - here).sqrMagnitude).ToList();
 		if (bases.Count == 0) return "No friendly place to land on";
@@ -93,6 +93,13 @@ internal static class PadLanding
 
 	internal static void Stop() => Law = null;
 
+	// Not under a roof.
+	private static bool Open(Airbase.VerticalLandingPoint p)
+	{
+		var at = p.point.GlobalPosition();
+		return Ground.Height(new Vector2(at.x, at.z)) < at.y + 3f;
+	}
+
 	private static float ShipCourse => Mathf.Atan2(ship.transform.forward.x, ship.transform.forward.z);
 
 	// Returns false once there is nothing left to land on.
@@ -111,23 +118,18 @@ internal static class PadLanding
 		if (nextCheck <= 0f)
 		{
 			nextCheck = 0.5f;
-			float size = pad != null ? pad.size : 40f, reach = new Vector2(from.x, from.z).magnitude, highest = -1000f;
+			float size = pad != null ? pad.size : 40f;
 			blocked = aircraft.NetworkHQ.GetActiveAircraft(false).Any(o => o != null && o != aircraft && o.radarAlt < 3f && Vector3.Distance(o.GlobalPosition().AsVector3(), spot) < 0.5f * size);
-			// The next 20 seconds, but not the place itself.
-			for (float t = 0f; t <= 20f; t += 0.5f)
-			{
-				Vector2 point = new(from.x + t * velocity.x, from.z + t * velocity.z);
-				if (point.magnitude > 60f && t * velocity.magnitude < reach) highest = Mathf.Max(highest, Ground.Height(new Vector2(spot.x, spot.z) + point) - spot.y);
-			}
-			floor = highest + (Law.Phase == PadPhase.Transit ? 100f : 30f);
+			floor = PadLaw.Floor(from, velocity, Law.Phase, point => Ground.Height(new Vector2(spot.x, spot.z) + point) - spot.y);
 		}
-		bool contact = gear.Any(g => g != null && g.WeightOnWheel(0f));
+		bool contact = gear.Any(g => g != null && g.WeightOnWheel(0f)), cut = Law.Cut;
 		Law.Step(from, velocity, ship == null ? Vector3.zero : ship.rb.GetPointVelocity(new GlobalPosition(spot.x, spot.y, spot.z).ToLocalPosition()), cruise, floor, contact, blocked, dt);
 		if (Law.Gear && aircraft.gearState == LandingGear.GearState.LockedRetracted) aircraft.SetGear(true);
+		if (Law.Cut && !cut) Plugin.Log.LogInfo($"Vertical landing: wheels touch at {from}, sinking {-velocity.y:F1} m/s, throttle {aircraft.GetInputs().throttle:F2}, wheels {string.Join(" ", gear.Select(g => g != null && g.WeightOnWheel(0f) ? "on" : "off"))}");
 		if (Law.Phase != shown)
 		{
 			shown = Law.Phase;
-			Plugin.Log.LogInfo($"Vertical landing: {shown} at {from}, {velocity.magnitude:F0} m/s, climbing {velocity.y:F1} m/s, nozzles {Nozzles.Angle:F0}, load {Nozzles.Law.Load:F2}");
+			Plugin.Log.LogInfo($"Vertical landing: {shown} at {from}, {velocity.magnitude:F0} m/s, climbing {velocity.y:F1} m/s, throttle {aircraft.GetInputs().throttle:F2}, nozzles {Nozzles.Angle:F0}, load {Nozzles.Law.Load:F2}");
 		}
 		return true;
 	}

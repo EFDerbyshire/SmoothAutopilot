@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SmoothAutopilot;
 
-[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.9.0")]
+[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.9.2")]
 [BepInDependency(OldAutopilot.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BaseUnityPlugin
 {
@@ -1106,7 +1106,7 @@ internal static class Flight
 	{
 		var velocity = aircraft.rb.linearVelocity;
 		var nose = aircraft.cockpit.xform.forward;
-		float alpha = Mathf.Min(8f, 0.7f * aircraft.GetControlsFilter().flyByWire.alphaLimiter) * Mathf.Deg2Rad;
+		float alpha = landing && PadLanding.Law.Phase == PadPhase.Down ? PadLaw.Level : Mathf.Min(8f, 0.7f * aircraft.GetControlsFilter().flyByWire.alphaLimiter) * Mathf.Deg2Rad;
 		// A landing has already checked that it can hover.
 		Nozzles.Law.Least = landing ? 0f : Nozzles.Slowest(aircraft);
 		var (pitch, roll, yaw) = Nozzles.Law.Step(now, PlaneAuthority(aircraft), Nozzles.Read(), velocity, wanted, push, velocity - aircraft.GetWindVelocity(), Mathf.Atan2(nose.x, nose.z), heading, alpha, dt);
@@ -1129,8 +1129,9 @@ internal static class Flight
 		var input = aircraft.GetInputs();
 		if (law.Cut)
 		{
-			// The wheels touch: let it sit down.
-			input.pitch = input.roll = input.yaw = 0f;
+			// The wheels touch: let it sit down, and lower the nose while the engine runs down.
+			input.pitch = Mathf.Clamp(now.Pitch > 0.01f ? 0.08f / PlaneAuthority(aircraft).PitchRate : 0f, 0f, 0.3f);
+			input.roll = input.yaw = 0f;
 			input.throttle = 0f;
 			input.brake = brake = 1f;
 			throttle.Reset(0f, 0f);
