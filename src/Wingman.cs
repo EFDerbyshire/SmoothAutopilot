@@ -79,7 +79,13 @@ internal static class Wingman
 		if (nextCheck <= 0f)
 		{
 			nextCheck = 0.5f;
-			floor = Enumerable.Range(0, 17).Max(i => Ground.Height(new Vector2(me.x + 0.5f * i * velocity.x, me.z + 0.5f * i * velocity.z))) + GroundMargin;
+			// The next 8 seconds, also to both sides, because a turning leader leads it there.
+			floor = float.MinValue;
+			for (int side = -60; side <= 60; side += 30)
+			{
+				var way = Quaternion.Euler(0f, side, 0f) * velocity;
+				for (float t = 0f; t <= 8f; t += 0.5f) floor = Mathf.Max(floor, Ground.Height(new Vector2(me.x + t * way.x, me.z + t * way.z)) + GroundMargin);
+			}
 		}
 		var slot = FormationLaw.Slot(Plugin.Shape.Value, Plugin.FormationSide.Value == TurnDirection.Right, Plugin.Spacing.Value);
 		stick = Law.Step(now, authority, me, place, leader.rb.linearVelocity, slot, floor, slowest, 1000f, maxBank, dt);

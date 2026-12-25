@@ -36,6 +36,13 @@ internal class FormationLaw
 
 	private static float Closing(float distance, float gain, float accel) => Mathf.Sign(distance) * Mathf.Min(gain * Mathf.Abs(distance), Mathf.Sqrt(2f * accel * Mathf.Abs(distance)));
 
+	// Quicker while it is still far behind or ahead, the same as ever in formation and when changing its shape.
+	private static float CatchUp(float distance) => Mathf.Sign(distance) * Mathf.Min(Mathf.Max(0.1f * Mathf.Abs(distance), 0.2f * Mathf.Abs(distance) - 5f), Mathf.Sqrt(2.4f * Mathf.Abs(distance)));
+
+	// No steeper than it can hold its height in at this speed.
+	internal static float MaxBank(float speed, float limit, float corner) =>
+		Mathf.Min(65f * Mathf.Deg2Rad, Mathf.Acos(1f / Mathf.Max(0.6f * limit * Mathf.Min(speed * speed / (corner * corner), 1f), 1.1f)));
+
 	// `floor` is the lowest safe height. Returns stick, nose up and right positive, and the turn rate for the rudder.
 	internal (float pitch, float roll, float yaw) Step(in FlightState s, in Authority a, Vector3 me, Vector3 leader, Vector3 velocity, Vector2 slot, float floor, float slowest, float fastest, float maxBank, float dt)
 	{
@@ -59,7 +66,7 @@ internal class FormationLaw
 		Ahead = -along;
 
 		var place = velocity + turn * (slot.y * right - slot.x * ahead);
-		var wanted = place + Closing(across, 0.15f, 1.5f) * right + Closing(along, 0.1f, 0.8f) * ahead;
+		var wanted = place + Closing(across, 0.15f, 1.5f) * right + CatchUp(along) * ahead;
 		var flat = new Vector2(wanted.x, wanted.z);
 		// Never turns around to wait: slows down instead.
 		float onward = Vector3.Dot(wanted, ahead);
@@ -73,6 +80,8 @@ internal class FormationLaw
 		float side = speed * (0.6f * Laws.AngleError(s.Track, Mathf.Atan2(flat.x, flat.y)) + turn) + trim;
 		// Steep turns cost speed it doesn't have when slow.
 		maxBank = Mathf.Lerp(Mathf.Min(maxBank, 0.5f), maxBank, Mathf.InverseLerp(slowest, 1.2f * slowest, speed));
+		// Close to the ground, climbing comes before turning.
+		maxBank *= Mathf.Lerp(0.4f, 1f, Mathf.InverseLerp(-30f, 30f, me.y - floor));
 		float bank = Mathf.Clamp(Mathf.Atan(side / Mathf.Max(Laws.G + rise, 4f)), -maxBank, maxBank);
 		bankCommand = Mathf.MoveTowards(bankCommand, bank, 1f * dt);
 		float rate = Mathf.Clamp(2f * Laws.AngleError(s.Bank, bankCommand), -1.2f, 1.2f);

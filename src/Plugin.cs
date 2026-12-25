@@ -8,12 +8,12 @@ using UnityEngine;
 
 namespace SmoothAutopilot;
 
-[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.7.0")]
+[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.7.1")]
 [BepInDependency(OldAutopilot.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BaseUnityPlugin
 {
 	internal static ManualLogSource Log;
-	private static ConfigEntry<KeyCode> toggleKey, panelKey, holdKey, throttleKey, terrainKey, guardKey, formationKey, leftKey, rightKey, higherKey, lowerKey, fasterKey, slowerKey;
+	private static ConfigEntry<KeyCode> toggleKey, panelKey, holdKey, throttleKey, terrainKey, guardKey, formationKey, leftKey, rightKey, higherKey, lowerKey, fasterKey, slowerKey, nozzleKey;
 	internal static ConfigEntry<TurnDirection> HoldTurns;
 	internal static ConfigEntry<TurnDirection> FormationSide;
 	internal static ConfigEntry<FormationShape> Shape;
@@ -38,6 +38,7 @@ public class Plugin : BaseUnityPlugin
 		lowerKey = Config.Bind("Keys", "Descend", KeyCode.LeftBracket, "Hold to change it faster.");
 		fasterKey = Config.Bind("Keys", "Faster", KeyCode.UpArrow, "Also takes the throttle back after you moved it.");
 		slowerKey = Config.Bind("Keys", "Slower", KeyCode.DownArrow, "Also takes the throttle back after you moved it.");
+		nozzleKey = Config.Bind("Keys", "Nozzles by hand", KeyCode.LeftAlt, "Hold this and press Faster or Slower to turn the nozzles forward or down, instead of changing the speed.");
 		HoldTurns = Config.Bind("Hold", "Turns", TurnDirection.Right, "Takes effect at once, also during a hold.");
 		HoldMinutes = Config.Bind("Hold", "Leg minutes", 1f, new ConfigDescription("Length of the straight legs. Takes effect at once, also during a hold.", new AcceptableValueRange<float>(0.5f, 10f)));
 		Shape = Config.Bind("Formation", "Shape", FormationShape.Wedge, "Wedge is beside and behind the leader, Column behind, Line beside. Takes effect at once.");
@@ -76,7 +77,7 @@ public class Plugin : BaseUnityPlugin
 			Say(Guard.Value ? "GCAS <b>on</b>" : "GCAS <b>off</b>");
 		}
 		if (!Flight.On && !Flight.AutoThrottle) return;
-		Flight.NudgeSpeed(Held(fasterKey) - Held(slowerKey));
+		if (!Input.GetKey(nozzleKey.Value)) Flight.NudgeSpeed(Held(fasterKey) - Held(slowerKey));
 		if (!Flight.On) return;
 		Flight.NudgeHeading(Held(rightKey) - Held(leftKey));
 		Flight.NudgeAltitude(Held(higherKey) - Held(lowerKey));
@@ -105,6 +106,9 @@ public class Plugin : BaseUnityPlugin
 		GUI.Label(new Rect(0f, Screen.height * 0.1f, Screen.width, 40f), Flight.Status, style);
 		GUI.color = Color.white;
 	}
+
+	// +1 turns the nozzles forward, -1 down.
+	internal static int NozzleKeys => !Input.GetKey(nozzleKey.Value) ? 0 : (Input.GetKey(fasterKey.Value) ? 1 : 0) - (Input.GetKey(slowerKey.Value) ? 1 : 0);
 
 	internal static bool SpeedKeyDown => Input.GetKey(fasterKey.Value) || Input.GetKey(slowerKey.Value);
 
@@ -976,7 +980,8 @@ internal static class Flight
 	private static void FlyFormation(in FlightState now, float dt)
 	{
 		// Leaders bank steeper than the autopilot's own limit, and a wingman has to keep up.
-		float bank = Mathf.Min(65f * Mathf.Deg2Rad, Mathf.Acos(1f / Mathf.Max(0.6f * aircraft.GetControlsFilter().flyByWire.gLimitPositive, 1.1f)));
+		var wire = aircraft.GetControlsFilter().flyByWire;
+		float bank = FormationLaw.MaxBank(now.Speed, wire.gLimitPositive, wire.cornerSpeed);
 		string problem = Wingman.Step(aircraft, now, PlaneAuthority(aircraft), bank, dt, out var stick);
 		if (problem != null)
 		{
@@ -1134,6 +1139,9 @@ internal static class PilotPatches
 	{
 		Flight.Throttle(__instance.controlInputs);
 		// The game moves nozzles and reverse thrust with the same arrow keys.
-		if ((Flight.On || Flight.AutoThrottle) && Plugin.SpeedKeyDown) __instance.controlInputs.customAxis1 = __state;
+		if ((!Flight.On && !Flight.AutoThrottle) || !Plugin.SpeedKeyDown) return;
+		int turn = Plugin.NozzleKeys;
+		if (turn != 0) Nozzles.TakeOver(__instance.pilot.aircraft);
+		__instance.controlInputs.customAxis1 = Mathf.Clamp01(__state + turn * Time.deltaTime);
 	}
 }
