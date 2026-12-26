@@ -19,19 +19,25 @@ internal static class Helicopter
 	// Speed from which it slows down for a landing, and with which `PadLaw` plans its way in.
 	internal const float Pace = 40f;
 
+	// The game takes the parts of a flying aircraft out of its hierarchy, so it has to look in each of them.
+	internal static T[] Find<T>(Aircraft a) where T : Component =>
+		a.GetComponentsInChildren<T>(true).Concat(a.partLookup.Where(p => p != null).SelectMany(p => p.GetComponentsInChildren<T>(true))).Distinct().ToArray();
+
 	internal static bool Is(Aircraft a)
 	{
-		if (a != aircraft)
+		// Looks again while something is missing, because it may still be loading.
+		if (a != aircraft || wire == null && a.pilots[0].pilotType is Pilot.PilotType.Helo or Pilot.PilotType.Tiltwing)
 		{
 			aircraft = a;
 			wire = a.pilots[0].pilotType is Pilot.PilotType.Helo or Pilot.PilotType.Tiltwing && a.GetControlsFilter() is HeloControlsFilter { heloFlyByWire: { Enabled: true } found } ? found : null;
-			shafts = a.GetComponentsInChildren<RotorShaft>();
-			fans = a.GetComponentInChildren<CompoundHeloController>();
-			wings = a.GetComponentInChildren<TiltWingController>();
-			props = wings != null ? a.GetComponentsInChildren<ConstantSpeedProp>() : new ConstantSpeedProp[0];
+			shafts = Find<RotorShaft>(a);
+			fans = Find<CompoundHeloController>(a).FirstOrDefault();
+			wings = Find<TiltWingController>(a).FirstOrDefault();
+			props = wings != null ? Find<ConstantSpeedProp>(a) : new ConstantSpeedProp[0];
 			// The game doesn't say which parts turn with the wings, only their names do.
-			panels = wings != null ? a.GetComponentsInChildren<AeroPart>().Where(p => p.WingArea > 0f && (p.name.StartsWith("wing") || p.name.StartsWith("flap"))).ToArray() : new AeroPart[0];
+			panels = wings != null ? Find<AeroPart>(a).Where(p => p.WingArea > 0f && (p.name.StartsWith("wing") || p.name.StartsWith("flap"))).ToArray() : new AeroPart[0];
 			if (shafts.Length == 0 && props.Length == 0) wire = null;
+			if (wire != null) Plugin.Log.LogInfo($"Rotors: {shafts.Length} shafts, {props.Length} props, fans {fans != null}, tilting wings {Tilts}, {a.GetMass():F0} kg");
 			if (wire != null && Tilts) Plugin.Log.LogInfo($"Tilting wings: {Area:F0} m2, {props.Length} rotors, {a.GetMass():F0} kg, wings carry it from {Carried:F0} m/s");
 		}
 		return wire != null;

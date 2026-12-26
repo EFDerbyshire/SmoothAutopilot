@@ -87,7 +87,7 @@ internal static class PadLanding
 		(airbase, pad, _) = bases[choice];
 		runway = bases[choice].strip.GetValueOrDefault();
 		ship = airbase.TryGetAttachedUnit(out var unit) && unit != null && unit.rb != null ? unit : null;
-		gear = a.GetComponentsInChildren<LandingGear>();
+		gear = Helicopter.Is(a) ? Helicopter.Find<LandingGear>(a) : a.GetComponentsInChildren<LandingGear>();
 		Law = new PadLaw(Nozzles.FlyingSpeed(a), maxBank, a.GlobalPosition().AsVector3() - Spot, ship == null ? null : ShipCourse);
 		shown = PadPhase.Transit;
 		blocked = false;
