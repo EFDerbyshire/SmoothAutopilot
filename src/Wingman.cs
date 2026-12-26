@@ -10,7 +10,7 @@ internal static class Wingman
 	internal static bool On => leader is not null;
 
 	private static Aircraft leader;
-	private static float floor, nextCheck;
+	private static float floor, nextCheck, speedBefore, gaining, losing;
 
 	internal static string Status
 	{
@@ -22,7 +22,7 @@ internal static class Wingman
 				FormationShape.Line => $"line, {Side}",
 				_ => $"wedge, {Side}",
 			};
-			string state = Law.Off < 0.5f * Plugin.Spacing.Value ? "in place" : $"joining, {UnitConverter.DistanceReading(Law.Off)}";
+			string state = Law.Off < 0.5f * Plugin.Spacing.Value ? "in place" : $"{(losing > 5f ? "too fast to follow" : "joining")}, {UnitConverter.DistanceReading(Law.Off)}";
 			return $"FORM {(leader == null ? "" : leader.unitName)}, {shape}, {state}";
 		}
 	}
@@ -46,7 +46,8 @@ internal static class Wingman
 		}
 		if (chosen.speed < slowest) return TooSlow(chosen, slowest);
 		leader = chosen;
-		nextCheck = 0f;
+		nextCheck = gaining = losing = 0f;
+		speedBefore = a.speed;
 		Plugin.Log.LogInfo($"Formation: following {leader.unitName} at {leader.speed:F0} m/s, {Vector3.Distance(leader.transform.position, here):F0} m away, slowest {slowest:F0} m/s");
 		return null;
 	}
@@ -69,6 +70,11 @@ internal static class Wingman
 		// Against the ground, because wind moves both the same way.
 		var velocity = a.rb.linearVelocity;
 		now.Speed = velocity.magnitude;
+		// Falls behind without getting any faster: this is all it can do.
+		gaining += ((now.Speed - speedBefore) / dt - gaining) * dt / 2f;
+		speedBefore = now.Speed;
+		bool behind = Law.Ahead < -2f * Plugin.Spacing.Value && leader.rb.linearVelocity.magnitude > now.Speed + 1f;
+		losing = !behind ? 0f : Mathf.Abs(gaining) < 0.3f ? losing + dt : losing;
 		Vector3 me = a.GlobalPosition().AsVector3(), place = leader.GlobalPosition().AsVector3();
 		nextCheck -= dt;
 		if (nextCheck <= 0f)
