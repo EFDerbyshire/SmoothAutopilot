@@ -32,14 +32,24 @@ internal static class Nozzles
 	}
 
 	// The speed at which the wings only just carry the plane, for its weight now.
-	internal static float FlyingSpeed(Aircraft a) => Mathf.Sqrt(Mathf.Clamp(a.GetMass() / a.definition.aircraftInfo.maxWeight, 0.2f, 1f)) * a.GetAircraftParameters().landingSpeed;
+	internal static float FlyingSpeed(Aircraft a) => Helicopter.Is(a) ? Helicopter.Pace : Mathf.Sqrt(Mathf.Clamp(a.GetMass() / a.definition.aircraftInfo.maxWeight, 0.2f, 1f)) * a.GetAircraftParameters().landingSpeed;
 
 	// The slowest it can fly in formation or level.
-	internal static float Slowest(Aircraft a) => Has(a) && !ByHand ? SlowLaw.Slowest(FlyingSpeed(a), Read()) : FlyingSpeed(a);
+	internal static float Slowest(Aircraft a) => Helicopter.Is(a) ? 0f : Has(a) && !ByHand ? SlowLaw.Slowest(FlyingSpeed(a), Read()) : FlyingSpeed(a);
+
+	// Helicopters always fly the way jets do on their nozzles.
+	internal static bool CanHover(Aircraft a) => Has(a) || Helicopter.Is(a);
+
+	internal static string Part => Helicopter.Is(aircraft) ? "fans" : "nozzles";
 
 	// Decides between wings and nozzles. `able` is false when the autopilot doesn't have all the controls.
 	internal static bool Choose(Aircraft a, float wanted, bool able, in FlightState now)
 	{
+		if (Helicopter.Is(a))
+		{
+			if (!Flying) Helicopter.Law.Reset();
+			return Flying = true;
+		}
 		bool use = able && Has(a) && !ByHand && SlowLaw.Use(Flying, a.speed, wanted, FlyingSpeed(a), Angle);
 		if (use == Flying) return use;
 		Flying = use;
@@ -49,7 +59,11 @@ internal static class Nozzles
 		return use;
 	}
 
-	internal static void Stop() => Flying = false;
+	internal static void Stop()
+	{
+		if (Flying && aircraft != null && Helicopter.Is(aircraft)) Helicopter.Release();
+		Flying = false;
+	}
 
 	internal static Jets Read()
 	{

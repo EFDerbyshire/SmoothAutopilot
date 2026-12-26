@@ -296,7 +296,7 @@ internal static class Panel
 				if (Flight.OnRunway) Flight.CancelTask();
 				else Flight.Land();
 			}
-			if (Flight.HasNozzles && GUILayout.Button("VERTICAL", Style(Flight.OnPad)))
+			if (Flight.CanHover && GUILayout.Button("VERTICAL", Style(Flight.OnPad)))
 			{
 				if (Flight.OnPad) Flight.CancelTask();
 				else Flight.LandVertically();

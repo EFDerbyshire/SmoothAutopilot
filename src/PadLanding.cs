@@ -66,9 +66,13 @@ internal static class PadLanding
 	// `next` picks the next nearest place instead of the nearest one. Returns what is wrong, or null.
 	internal static string Start(Aircraft a, float maxBank, bool next)
 	{
-		if (!Nozzles.Has(a)) return "This aircraft can't land vertically";
-		var jets = Nozzles.Read();
-		float most = 0.95f * jets.MaxThrust * (1f + jets.Fan) / Laws.G;
+		if (!Nozzles.CanHover(a)) return "This aircraft can't land vertically";
+		float most = 1f;
+		if (!Helicopter.Is(a))
+		{
+			var jets = Nozzles.Read();
+			most = 0.95f * jets.MaxThrust * (1f + jets.Fan) / Laws.G;
+		}
 		if (most < 1f) return $"Too heavy to hover by {UnitConverter.WeightReading((1f - most) * a.GetMass())}: use a normal landing";
 		int wanted = next && On ? choice + 1 : 0;
 		var query = new RunwayQuery { RunwayType = RunwayQueryType.Landing, MinSize = a.definition.length, TailHook = a.weaponManager.HasTailHook() };
@@ -88,7 +92,7 @@ internal static class PadLanding
 		shown = PadPhase.Transit;
 		blocked = false;
 		floor = nextCheck = 0f;
-		Plugin.Log.LogInfo($"Vertical landing: {Name}, {(pad != null ? $"pad of {pad.size:F0} m" : "runway")}{(ship != null ? ", on a ship" : "")}, {Vector3.Distance(here, pad != null ? pad.point.position : airbase.center.position):F0} m away, {a.GetMass():F0} kg, {1f / most:P0} of its thrust to hover");
+		Plugin.Log.LogInfo($"Vertical landing: {Name}, {(pad != null ? $"pad of {pad.size:F0} m" : "runway")}{(ship != null ? ", on a ship" : "")}, {Vector3.Distance(here, pad != null ? pad.point.position : airbase.center.position):F0} m away, {a.GetMass():F0} kg{(Helicopter.Is(a) ? "" : $", {1f / most:P0} of its thrust to hover")}");
 		return null;
 	}
 
@@ -140,7 +144,7 @@ internal static class PadLanding
 		if (Law.Phase != shown)
 		{
 			shown = Law.Phase;
-			Plugin.Log.LogInfo($"Vertical landing: {shown} at {from}, {velocity.magnitude:F0} m/s, climbing {velocity.y:F1} m/s, throttle {aircraft.GetInputs().throttle:F2}, nozzles {Nozzles.Angle:F0}, load {Nozzles.Law.Load:F2}");
+			Plugin.Log.LogInfo($"Vertical landing: {shown} at {from}, {velocity.magnitude:F0} m/s, climbing {velocity.y:F1} m/s, throttle {aircraft.GetInputs().throttle:F2}{(Helicopter.Is(aircraft) ? "" : $", nozzles {Nozzles.Angle:F0}, load {Nozzles.Law.Load:F2}")}");
 		}
 		return true;
 	}
