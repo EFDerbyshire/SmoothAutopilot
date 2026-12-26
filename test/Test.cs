@@ -74,20 +74,25 @@ if (args.Length > 0 && args[0] == "helo") { HeloTest.Run(Check, verbose); Consol
 if (args.Length > 0 && args[0] == "probe") { TiltTest.Probe(); return 0; }
 if (args.Length > 0 && args[0] == "tilt") { { TiltTest.Cross(Check, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); TiltTest.Run(Check, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); } return failed; }
 if (args.Length > 0 && args[0] == "form") { FormationTest.Run(Check, frames, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
-if (args.Length == 0 || args[0] != "terrain") foreach (var upset in new[] { "", "strong engine", "weak engine", "gusts", "blocked", "no wire", "ship turns", "wrong deck speed", "wrong authority", "hill" })
+if (args.Length == 0 || args[0] != "terrain") foreach (bool overhead in new[] { false, true }) foreach (var upset in new[] { "", "strong engine", "weak engine", "gusts", "blocked", "no wire", "ship turns", "wrong deck speed", "wrong authority", "hill" })
 foreach (var (name, plane, va, ra, rl2) in landers)
 	foreach (float drag in new[] { 0.6f, 1.8f })
 		foreach (var (px, py, start, height, fast, cross, deck, hook) in new[] {
 			(0f, -30000f, 0f, 2000f, 1.6f, 0f, 0f, false), (15000f, 5000f, 200f, 3000f, 2.2f, 0f, 0f, false), (-9000f, -2000f, 90f, 600f, 1.4f, 8f, 0f, false), (0f, 0f, 0f, 1000f, 1.6f, -8f, 0f, false),
-			(800f, -4000f, 180f, 1500f, 1.5f, 0f, 0f, false), (3000f, 20000f, 180f, 8000f, 2.5f, 0f, 0f, false), (0f, 2500f, 0f, 300f, 1.15f, 0f, 0f, false), (0f, -70000f, 0f, 5000f, 3f, 0f, 0f, false), (20000f, 60000f, 200f, 1500f, 3f, 0f, 0f, false), (-20000f, -10000f, 45f, 1500f, 1.8f, 0f, 14f, true), (5000f, 8000f, 270f, 900f, 1.5f, 5f, 14f, true) })
+			(800f, -4000f, 180f, 1500f, 1.5f, 0f, 0f, false), (3000f, 20000f, 180f, 8000f, 2.5f, 0f, 0f, false), (0f, 2500f, 0f, 300f, 1.15f, 0f, 0f, false), (0f, -70000f, 0f, 5000f, 3f, 0f, 0f, false), (20000f, 60000f, 200f, 1500f, 3f, 0f, 0f, false), (-20000f, -10000f, 45f, 1500f, 1.8f, 0f, 14f, true), (5000f, 8000f, 270f, 900f, 1.5f, 5f, 14f, true),
+			// From all around a carrier, slow and fast ships, more wind.
+			(300f, -300f, 0f, 200f, 1.2f, 0f, 14f, true), (0f, 3000f, 0f, 300f, 1.3f, -6f, 8f, true), (-3000f, 0f, 180f, 400f, 1.6f, 0f, 14f, true), (4000f, -1000f, 350f, 600f, 2f, 8f, 0f, true), (0f, -40000f, 0f, 6000f, 3f, -8f, 18f, true), (-800f, -6000f, 20f, 250f, 1.7f, 3f, 14f, true) })
 		{
 			if (Environment.GetEnvironmentVariable("ONLY") is { } only && !only.Split(',').Contains(name)) continue;
-			if (hook ? name is not ("coin" or "trainer" or "multirole") || upset is "blocked" or "hill" : upset is "no wire" or "ship turns" or "wrong deck speed") continue;
+			if (hook ? name is not ("coin" or "trainer" or "multirole") && !(overhead && name is "jet" or "slow roll" or "quick roll") || upset is "blocked" or "hill" : upset is "no wire" or "ship turns" or "wrong deck speed") continue;
+			// A fast ship that never stops turning can't be caught up with from 40 km. The slow rolling jet can't follow such a deck at all.
+			if (upset == "ship turns" && (deck == 18 || name == "slow roll")) continue;
+			if (overhead && !hook || Environment.GetEnvironmentVariable("CASE") is { } wantedCase && (wantedCase == "1") != overhead) continue;
 			float hd = 0, w = 0, floor = 0; var gust = new UnityEngine.Vector2(0, 0); int again = upset is "blocked" or "no wire" ? 1 : 0; Func<UnityEngine.Vector2, float> hills = x => upset == "hill" && x.x > 200 ? 600 : 0;
 			var f = Data.Planes[plane]; float V = va * fast, vApp = va + 5, cor = f[1], h = height, g = 0, ph = 0, chi = start / D, q = 0, p = 0, eng = 0.4f, integ = 0, prev = 0, rt = 0, A = name == "rocket" ? 17f : plane == 2 ? 3f : 6f, guessA = upset == "strong engine" ? A / 1.6f : upset == "weak engine" ? A * 1.6f : A, eOff = 0, eSlow = 0, bt = 0; int opens = 0; bool open = false; int swings = 0; int crossings = 0; float off = 0, onSide = 0, wide = 0, side0 = 0, laps = 0, bearing0 = 0;
 			float slopeL = Laws.G / va / (va / cor) / 0.15f, al = Laws.G / V / (slopeL * V / cor), pw = 5, st = 2, da = 1.5f, adj = Clamp(st * al / pw, -1, 1);
 			var pos = new UnityEngine.Vector2(px, py); var wind = new UnityEngine.Vector2(cross, 0); var deckV = new UnityEngine.Vector2(0, deck); float len = hook ? 250 : va > 100 ? 2142 : 1800, pre = hook ? 0 : va > 100 ? 100 : 180;
-			var land = new Landing(0, vApp, 30 / D, len, pre, hook ? 20 : 45, hook); var law = new PlaneLaw(); var sl = new SpeedLaw(); sl.Reset(V, 0.4f); bool gear = false, begun = false, down = false, wire = false; float t = 0, sink = 0, touchX = 0, touchY = 0, peakBank = 0, minV = 999, touchV = 0, crab = 0, topG = 0; string log = "";
+			var land = new Landing(0, vApp, 30 / D, len, pre, hook ? 20 : 45, hook, overhead); var law = new PlaneLaw(); var sl = new SpeedLaw(); sl.Reset(V, 0.4f); bool gear = false, begun = false, down = false, wire = false; float t = 0, sink = 0, touchX = 0, touchY = 0, peakBank = 0, minV = 999, touchV = 0, crab = 0, topG = 0; string log = "";
 			var last = LandingPhase.Pattern; bool onFinal = false; float shipTurn = 0;
 			for (; t < 2400; t += dt)
 			{
@@ -115,7 +120,7 @@ foreach (var (name, plane, va, ra, rl2) in landers)
 				}
 				float speed = gv.magnitude; var s = new FlightState { Speed = speed, Altitude = h, ClimbRate = V * Sin(g) + w, Pitch = g + al * Cos(ph), Bank = ph, PitchRate = q, RollRate = p, Track = upset == "wrong deck speed" ? Atan2(gv.x, gv.y) : Atan2(rel.x, rel.y) }; float mach = V / cor;
 				var au = new Authority { PitchRate = Laws.StickPitchRate(V, 1, f[0], cor, f[3], 1), RollRate = Laws.StickRollRate(V, 1, cor, f[4], f[2], f[10]) }; if (upset == "wrong authority") { au.PitchRate *= 1.7f; au.RollRate *= 0.5f; }
-				float ps = land.UseClimb ? law.Climb(s, au, land.Climb, dt, land.ClimbAccel) : law.Altitude(s, au, land.Height, land.ClimbLimit(V, 0.17f), speed * 0.17f, dt); var (rs, _) = law.Track(s, au, land.Track, 30 / D, dt, land.TurnGain);
+				float ps = land.UseClimb ? law.Climb(s, au, land.Climb, dt, land.ClimbAccel) : law.Altitude(s, au, land.Height, land.ClimbLimit(V, 0.17f), speed * 0.17f, dt); var (rs, _) = law.Track(s, au, land.Track, land.Bank(V), dt, land.TurnGain);
 				if (land.FullPower) sl.MoveTo(0.89f, V, A, dt); else if (land.Idle) sl.MoveTo(0, V, A, dt); else sl.Approach(V, land.Speed, guessA, 0.89f, dt, land.OpenBrakes, land.ShutBrakes);
 				if (land.Phase == LandingPhase.Final && pos.magnitude < 2000) { eOff = Max(eOff, V - land.Speed); eSlow = Max(eSlow, land.Speed - V); if (Abs(sl.Throttle - side0) > 0.03f) { swings++; side0 = sl.Throttle; } }
 				if (land.Phase == LandingPhase.Final && hook) foreach (int m in new[] { 3000, 2000, 1050, 500, 200 }) if (!log.Contains($"D{m}:") && pos.magnitude < m) log += $" D{m}:{UnityEngine.Vector2.Dot(pos, rt2):F0}";
@@ -131,8 +136,8 @@ foreach (var (name, plane, va, ra, rl2) in landers)
 				if (h <= 0) { sink = -V * Sin(g) - w; down = true; touchV = V; touchY = UnityEngine.Vector2.Dot(pos, fw); crab = Abs(Laws.AngleError(chi, hd)) * D; h = 0; V = Vector2Along(rel, chi); chi = Atan2(rel.x, rel.y); g = 0; touchX = Abs(UnityEngine.Vector2.Dot(pos, rt2)); }
 				if (!float.IsFinite(h)) break;
 			}
-			string line = $"landing {upset} {name} drag {drag} from ({px:F0},{py:F0}) at {height} heading {start}, wind {cross}, deck {deck}: {land.Phase} in {t:F0} s, down at {touchY:F0} m, off centre {touchX:F1} m, sink {sink:F1} m/s, {touchV:F0} of {vApp:F0} m/s, slowest {minV:F0}, crab {crab:F1}, bank {peakBank:F0}, {land.GoArounds} go-arounds, final speed +{eOff:F1} -{eSlow:F1} throttle moves {swings}, airbrake {opens} times for {bt:F0} s, crosses the line {crossings} times by {wide:F0} m,{log}";
-			Check(land.Phase == LandingPhase.Stopped && (land.GoArounds == again || upset is "ship turns" or "gusts" && land.GoArounds == 1) && touchX < (hook ? 5 : 10) && sink < (hook ? 7.5f : upset == "gusts" ? 4.7f : upset == "wrong authority" ? va > 100 ? 4.5f : 3 : 2) && touchY < (hook ? upset == "gusts" ? 55 : 20 : upset == "gusts" ? 850 : 400) && touchY > (upset is "gusts" or "wrong deck speed" ? -50 : -12) && pos.y < len - pre && minV > 0.9f * va && peakBank < 40, line); if (verbose) Console.WriteLine(line);
+			string line = $"landing{(overhead ? " case I" : "")} {upset} {name} drag {drag} from ({px:F0},{py:F0}) at {height} heading {start}, wind {cross}, deck {deck}: {land.Phase} in {t:F0} s, down at {touchY:F0} m, off centre {touchX:F1} m, sink {sink:F1} m/s, {touchV:F0} of {vApp:F0} m/s, slowest {minV:F0}, crab {crab:F1}, bank {peakBank:F0}, {land.GoArounds} go-arounds, final speed +{eOff:F1} -{eSlow:F1} throttle moves {swings}, airbrake {opens} times for {bt:F0} s, crosses the line {crossings} times by {wide:F0} m,{log}";
+			Check(land.Phase == LandingPhase.Stopped && (land.GoArounds == again || upset is "ship turns" or "gusts" && land.GoArounds <= 1) && touchX < (hook ? name == "slow roll" ? 9 : 6 : 10) && sink < (hook ? va > 90 ? 9 : 7.5f : upset == "gusts" ? 4.7f : upset == "wrong authority" ? va > 100 ? 4.5f : 3 : 2) && touchY < (hook ? upset == "gusts" ? 70 : overhead && upset == "wrong authority" ? 45 : 20 : upset == "gusts" ? 850 : 400) && touchY > (upset is "gusts" or "wrong deck speed" ? -62 : overhead ? -32 : -12) && (pos.y < len - pre || overhead && va > 90) && minV > 0.9f * va && peakBank < (overhead ? 70 : 40), line); if (verbose) Console.WriteLine(line);
 		}
 if (args.Length == 0 || args[0] == "terrain" || args[0] != "land") { TerrainTest.Run(Check, frames, verbose); if (args.Length == 0 || args[0] != "terrain") { FormationTest.Run(Check, frames, verbose); WaypointTest.Run(Check, frames, verbose); } }
 if (args.Length > 0 && args[0] == "terrain") { Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }

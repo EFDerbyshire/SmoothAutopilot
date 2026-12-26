@@ -89,6 +89,23 @@ internal static class HeloTest
 						check(late == "" && sink < 1.5f && off < 4 && drift < 0.7f && tilt < 10 && low > 9 && nod < 260, line); if (verbose) Console.WriteLine(line);
 					}
 
+		// The ship is right behind it: it flies a turn instead of stopping first.
+		foreach (string kind in kinds)
+			foreach (float v0 in new[] { 45f, 60f })
+				foreach (float side in new[] { 0f, 400f })
+				{
+					var x = new Craft(kind, kind == "Tarantula" ? 8000 : 1500, 150, v0); var law = new HeloLaw(); float slowest = 999, low = 999, bank = 0, t = 0, round = 0, nod = 0, turned = 0; var spot = new Vector3(side, 0, -4000); var pad = new PadLaw(40, 0.35f, x.pos - spot, 1) { Beside = 36, Bow = 80, Stern = 70 }; string late = "";
+					for (; t < 300 && pad.Phase < PadPhase.Beside; t += dt)
+					{
+						var moving = 8 * new Vector3(Sin(1), 0, Cos(1)); spot += moving * dt; var rel = x.pos - spot; pad.Step(rel, x.v, moving, v0, PadLaw.Floor(rel, x.v, pad.Phase, _ => 0), false, false, dt);
+						var (ps, rs, ys) = law.Step(x.State, Read(x), x.throttle, x.v, pad.Wanted, Vector3.zero, x.Air, x.Nose, pad.Course, dt); x.Fly(ps, rs, ys, law.Collective, Axis(x, law));
+						if (float.IsNaN(x.v.x) || x.pos.y < 0) { late = "CRASH"; break; }
+						if (round == 0) { slowest = Min(slowest, x.v.magnitude); low = Min(low, x.pos.y); bank = Max(bank, Abs(x.Bank) * D); float pitch = x.Pitch * D; if (Abs(pitch - turned) > 0.5f) { nod += Abs(pitch - turned); turned = pitch; } if (Vector3.Dot(x.v.normalized, -rel.normalized) > 0.95f && t > 5) round = t; }
+						if (show == $"back {kind} {v0} {side}" && (int)(t / dt) % 50 == 0) Console.WriteLine($"  t {t:F0} {pad.Phase} {rel} v {x.v} wanted {pad.Wanted} pitch {x.Pitch * D:F1} bank {x.Bank * D:F1} nose {x.Nose * D:F0}/{pad.Course * D:F0} thr {x.throttle:F2} wing {x.wing:F0}");
+					}
+					string line = $"helo turn back {kind} from {v0} m/s, ship {side} m aside: {late} round in {round:F0} s, slowest {slowest:F0} m/s, lowest {low:F0} m, bank {bank:F0}, nods {nod:F0}, alongside in {t:F0} s"; check(late == "" && round > 0 && slowest > 0.6f * v0 && low > 125 && t < 299, line); if (verbose) Console.WriteLine(line);
+				}
+
 		// Joins a leader that turns, climbs, speeds up and stops.
 		var leaders = new (string, Func<float, (float speed, float turn, float climb)>)[] {
 			("steady", _ => (45, 0, 0)), ("turns", t => (45, t % 100 < 40 ? 0.08f : t % 100 is > 50 and < 90 ? -0.08f : 0, 0)), ("hovers", t => (t > 200 && t < 300 ? 0 : 40, 0, 0)), ("speeds", t => (t % 120 < 60 ? 55 : 30, 0, 0)), ("climbs", t => (40, 0, t % 80 < 30 ? 4 : t % 80 is > 40 and < 70 ? -4 : 0)) };
