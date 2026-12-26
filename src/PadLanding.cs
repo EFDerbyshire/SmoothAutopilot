@@ -122,10 +122,12 @@ internal static class PadLanding
 			float size = pad != null ? pad.size : 40f;
 			blocked = aircraft.NetworkHQ.GetActiveAircraft(false).Any(o => o != null && o != aircraft && o.radarAlt < 3f && Vector3.Distance(o.GlobalPosition().AsVector3(), spot) < 0.5f * size);
 			// Until it lines up, because the ship may only take shape up close.
-			if (ship != null && Law.Phase == PadPhase.Transit)
+			if (ship != null && (Law.Phase == PadPhase.Transit || Law.Beside == 0f))
 			{
-				float before = Law.Beside, sin = Mathf.Sin(Law.Course), cos = Mathf.Cos(Law.Course);
-				Law.Beside = PadLaw.Alongside(before != 0f ? before : from.x * cos - from.z * sin, aircraft.definition.width,
+				float before = Law.Beside, sin = Mathf.Sin(ShipCourse), cos = Mathf.Cos(ShipCourse), along = ship.transform.InverseTransformPoint(new GlobalPosition(spot.x, spot.y, spot.z).ToLocalPosition()).z;
+				(Law.Bow, Law.Stern) = (0.5f * ship.definition.length - along, 0.5f * ship.definition.length + along);
+				float side = from.x * cos - from.z * sin;
+				Law.Beside = PadLaw.Alongside(before == 0f || Mathf.Abs(side) > 500f ? side : before, aircraft.definition.width,
 					(right, ahead) => Ground.Height(new Vector2(spot.x + right * cos + ahead * sin, spot.z - right * sin + ahead * cos)) - spot.y);
 				if (Mathf.Abs(Law.Beside - before) > 5f) Plugin.Log.LogInfo($"Vertical landing: comes alongside {Mathf.Abs(Law.Beside):F0} m to the {(Law.Beside > 0f ? "right" : "left")}");
 			}
@@ -148,7 +150,7 @@ internal static class PadLanding
 	{
 		if (Gone) yield break;
 		var spot = Spot;
-		if (Law.Phase == PadPhase.Transit) yield return new Vector2(spot.x + Law.GatePoint.x, spot.z + Law.GatePoint.z);
+		if (ship != null ? Law.Phase < PadPhase.Above : Law.Phase == PadPhase.Transit) yield return new Vector2(spot.x + Law.GatePoint.x, spot.z + Law.GatePoint.z);
 		yield return new Vector2(spot.x, spot.z);
 	}
 }
