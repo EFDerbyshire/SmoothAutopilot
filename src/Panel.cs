@@ -227,9 +227,10 @@ internal static class Panel
 		}
 		// Off, the speed hold still works as an autothrottle.
 		bool idle = !on && !Flight.AutoThrottle;
-		Row("SPD", !landing, () =>
+		bool choose = !landing || Flight.BeforeApproach;
+		Row("SPD", choose, () =>
 		{
-			GUI.enabled = !landing && !idle;
+			GUI.enabled = choose && !idle;
 			if (!two) SpeedField(false);
 			if (GUILayout.Button(Flight.UseMach ? metric ? "km/h" : "kt" : "Mach")) { Leave(false); Flight.UseMach = !Flight.UseMach; }
 			GUI.enabled = !landing;
@@ -239,8 +240,8 @@ internal static class Panel
 		});
 		if (two)
 		{
-			Row(Flight.Climbing && on ? "> CLB" : "CLB", on && !landing, () => SpeedField(true));
-			Row(!Flight.Climbing && on ? "> CRZ" : "CRZ", on && !landing, () => SpeedField(false));
+			Row(Flight.Climbing && on ? "> CLB" : "CLB", on && choose, () => SpeedField(true));
+			Row(!Flight.Climbing && on ? "> CRZ" : "CRZ", on && choose, () => SpeedField(false));
 		}
 		Row("HDG", on && !landing, () =>
 		{

@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SmoothAutopilot;
 
-[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.9.2")]
+[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.10.0")]
 [BepInDependency(OldAutopilot.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BaseUnityPlugin
 {
@@ -186,6 +186,8 @@ internal static class Flight
 		if (climb) climbSpeed = value;
 		else speed = value;
 		TakeThrottle();
+		// On the way to the approach, this changes how fast it flies there.
+		if (OnRunway && BeforeApproach) Autoland.Landing.FarSpeed = TargetSpeed;
 	}
 
 	internal static bool UseMach
@@ -225,6 +227,8 @@ internal static class Flight
 	internal static bool OnRunway => On && Autoland.On;
 	internal static bool OnPad => On && PadLanding.On;
 	internal static bool Landing => OnRunway || OnPad;
+	// Still on the way there, at a speed the player can choose.
+	internal static bool BeforeApproach => OnPad ? PadLanding.Law.Phase == PadPhase.Transit : OnRunway && Autoland.Landing.Phase == LandingPhase.Pattern;
 
 	// Whether waypoints decide the altitude and speed, where they have one.
 	private static bool vnav = true;
@@ -377,7 +381,8 @@ internal static class Flight
 		TakeAltitude();
 		TakeHeading();
 		TakeThrottle();
-		Autoland.Landing.FarSpeed = Mathf.Max(Autoland.Landing.FarSpeed, TargetSpeed);
+		Climbing = false;
+		TargetSpeed = Mathf.Max(Autoland.Landing.FarSpeed, TargetSpeed);
 		Plugin.Say($"Autoland: {Autoland.Name}");
 	}
 
@@ -401,6 +406,9 @@ internal static class Flight
 		TakeHeading();
 		TakeThrottle();
 		Nozzles.ByHand = false;
+		Climbing = false;
+		// Switched on in a hover: don't creep all the way there.
+		if (TargetSpeed < 1.2f * Nozzles.FlyingSpeed(aircraft)) TargetSpeed = 1.8f * Nozzles.FlyingSpeed(aircraft);
 		Plugin.Say($"Vertical landing: {PadLanding.Name}");
 	}
 
@@ -504,9 +512,10 @@ internal static class Flight
 		get
 		{
 			if (Guarding) return "GCAS   PULLING UP";
-			if (OnRunway) return "AUTOPILOT   " + Autoland.Status;
+			string cruise = BeforeApproach ? "   " + SpeedStatus("SPD") : "";
+			if (OnRunway) return "AUTOPILOT   " + Autoland.Status + cruise;
 			string hanging = Nozzles.Flying ? $"   NOZ {Nozzles.Angle:F0}°" : "";
-			if (OnPad) return "AUTOPILOT   " + PadLanding.Status + hanging;
+			if (OnPad) return "AUTOPILOT   " + PadLanding.Status + cruise + hanging;
 			if (InFormation) return "AUTOPILOT   " + Wingman.Status + hanging;
 			if (!On) return "AUTOTHROTTLE   " + SpeedStatus("SPD");
 			string heading = $"HDG {Mathf.Repeat(Mathf.Round(track * Mathf.Rad2Deg), 360f):000}";
@@ -702,11 +711,9 @@ internal static class Flight
 
 	internal static void NudgeSpeed(int steps)
 	{
-		if (steps == 0 || InFormation || OnPad && PadLanding.Law.Phase != PadPhase.Transit || OnRunway && Autoland.Landing.Phase != LandingPhase.Pattern) return;
+		if (steps == 0 || InFormation || Landing && !BeforeApproach) return;
 		if (Navigating) Vnav = false;
-		// On the way to the approach, this changes how fast it flies there.
 		SetTarget(steps);
-		if (OnRunway) Autoland.Landing.FarSpeed = TargetSpeed;
 	}
 
 	private static void SetTarget(int steps)
