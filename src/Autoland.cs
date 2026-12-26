@@ -42,6 +42,8 @@ internal static class Autoland
 		}
 	}
 
+	private static string GoingAround => Landing.Hook ? "wave off" : "going around";
+
 	internal static string Status
 	{
 		get
@@ -50,13 +52,13 @@ internal static class Autoland
 			string phase = Landing.Phase switch
 			{
 				LandingPhase.Pattern when !Landing.Early && Landing.Waiting == null => "downwind",
-				LandingPhase.Initial => "passing the ship",
-				LandingPhase.Break => "turning back",
-				LandingPhase.Pattern => Landing.Waiting == null ? $"approach at {UnitConverter.SpeedReading(Landing.Speed)}" : $"another circle, {Landing.Waiting}",
+				LandingPhase.Initial => "initial",
+				LandingPhase.Break => "break",
+				LandingPhase.Pattern => Landing.Waiting == null ? $"inbound, {UnitConverter.SpeedReading(Landing.Speed)}" : $"holding, {Landing.Waiting}",
 				LandingPhase.Final => "final",
-				LandingPhase.Flare => "touching down",
-				LandingPhase.GoAround => "going around",
-				_ => "braking",
+				LandingPhase.Flare => "flare",
+				LandingPhase.GoAround => GoingAround,
+				_ => "rollout",
 			};
 			return $"LAND {Name}, {(!Landing.Hook ? "" : Landing.Overhead ? "CASE I, " : "CASE III, ")}{phase}, {UnitConverter.DistanceReading(Vector3.Distance(aircraft.GlobalPosition().AsVector3(), Touchdown))}";
 		}
@@ -216,8 +218,8 @@ internal static class Autoland
 			waiting = Landing.Waiting;
 			if (waiting != null)
 			{
-				Plugin.Say($"Autoland: another circle, {waiting}");
-				Plugin.Log.LogInfo($"Autoland: another circle, {waiting}, at {state.Position}, height {state.Height:F0} m, {state.Airspeed:F0} m/s, pattern speed {Landing.PatternSpeed:F0} m/s");
+				Plugin.Say($"Autoland: holding, {waiting}");
+				Plugin.Log.LogInfo($"Autoland: holding, {waiting}, at {state.Position}, height {state.Height:F0} m, {state.Airspeed:F0} m/s, pattern speed {Landing.PatternSpeed:F0} m/s");
 			}
 		}
 		if (Landing.Hook && Landing.Near(state.Position)) Reserve();
@@ -231,7 +233,7 @@ internal static class Autoland
 		{
 			shown = Landing.Phase;
 			Plugin.Log.LogInfo($"Autoland: {shown} at {state.Position}, height {state.Height:F1} m, {state.Airspeed:F0} m/s, sinking {-state.ClimbRate:F1} m/s runway heading {Heading * Mathf.Rad2Deg:F1} {(shown is LandingPhase.GoAround or LandingPhase.GaveUp ? Landing.Reason : "")}");
-			if (shown == LandingPhase.GoAround) Plugin.Say($"Autoland: going around, {Landing.Reason}");
+			if (shown == LandingPhase.GoAround) Plugin.Say($"Autoland: {GoingAround}, {Landing.Reason}");
 			if (shown == LandingPhase.GaveUp) Plugin.Say($"Autoland <b>off</b>: {Landing.Reason}");
 			if (shown == LandingPhase.Final) Reserve();
 			if (shown == LandingPhase.GoAround) Register(false);

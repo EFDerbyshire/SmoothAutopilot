@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SmoothAutopilot;
 
-[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.12.0")]
+[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.12.1")]
 [BepInDependency(OldAutopilot.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BaseUnityPlugin
 {
@@ -536,13 +536,13 @@ internal static class Flight
 	{
 		get
 		{
-			if (Guarding) return "GCAS   PULLING UP";
+			if (Guarding) return "GCAS PULLUP";
 			string cruise = BeforeApproach ? "   " + SpeedStatus("SPD") : "";
 			if (OnRunway) return "AUTOPILOT   " + Autoland.Status + cruise;
 			string hanging = Nozzles.Flying && !Rotary ? $"   NOZ {Nozzles.Angle:F0}°" : "";
 			if (OnPad) return "AUTOPILOT   " + PadLanding.Status + cruise + hanging;
 			if (InFormation) return "AUTOPILOT   " + Wingman.Status + hanging;
-			if (!On) return "AUTOTHROTTLE   " + SpeedStatus("SPD");
+			if (!On) return "A/T " + SpeedStatus("SPD");
 			string heading = $"HDG {Mathf.Repeat(Mathf.Round(track * Mathf.Rad2Deg), 360f):000}";
 			if (RouteMap.Hold != null) heading = RouteMap.HoldText;
 			if (onRoute && !RouteMap.Holding) heading += $" ({RouteMap.Points.Count} to go{(Vnav && !ship && RouteMap.Points.Any(p => p.Altitude > 0f || p.Speed > 0f) ? ", VNAV" : "")})";

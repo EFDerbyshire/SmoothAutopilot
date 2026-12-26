@@ -55,9 +55,9 @@ internal static class PadLanding
 			{
 				PadPhase.Transit => "flying to the approach",
 				PadPhase.Approach => "approach",
-				PadPhase.Beside => blocked ? "alongside, waiting for the pad" : "alongside, matching its speed",
-				PadPhase.Above => blocked ? "waiting, something is in the way" : "above it",
-				_ => "going down",
+				PadPhase.Beside => blocked ? "pad blocked" : "matching speed",
+				PadPhase.Above => blocked ? "pad blocked" : "aligning",
+				_ => "landing",
 			};
 			return $"VERT {Name}, {phase}, {UnitConverter.DistanceReading(Vector3.Distance(aircraft.GlobalPosition().AsVector3(), Spot))}";
 		}

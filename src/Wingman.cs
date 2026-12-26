@@ -22,7 +22,7 @@ internal static class Wingman
 				FormationShape.Line => $"line, {Side}",
 				_ => $"wedge, {Side}",
 			};
-			string state = Law.Off < 0.5f * Plugin.Spacing.Value ? "in place" : $"{(losing > 5f ? "too fast to follow" : "joining")}, {UnitConverter.DistanceReading(Law.Off)}";
+			string state = Law.Off < 0.5f * Plugin.Spacing.Value ? "in position" : $"{(losing > 5f ? "too fast to follow" : "rejoining")}, {UnitConverter.DistanceReading(Law.Off)}";
 			return $"FORM {(leader == null ? "" : leader.unitName)}, {shape}, {state}";
 		}
 	}

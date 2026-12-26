@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using HarmonyLib;
 using UnityEngine;
@@ -43,7 +44,7 @@ internal static class RouteMap
 		get
 		{
 			int inbound = (int)Mathf.Repeat(Mathf.Round(hold.Inbound * Mathf.Rad2Deg), 360f);
-			return $"HOLD flying in on {inbound:000}, out on {(inbound + 180) % 360:000}, {(Plugin.HoldTurns.Value == TurnDirection.Right ? "right" : "left")} turns";
+			return $"HOLD, in {inbound:000}, out {(inbound + 180) % 360:000}, {(Plugin.HoldTurns.Value == TurnDirection.Right ? "right" : "left")} turns, {Plugin.HoldMinutes.Value.ToString("0.##", CultureInfo.InvariantCulture)} min leg";
 		}
 	}
 
