@@ -72,7 +72,7 @@ if (args.Length > 0 && args[0] == "way") { WaypointTest.Run(Check, frames, verbo
 if (args.Length > 0 && args[0] == "slow") { SlowTest.Run(Check, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
 if (args.Length > 0 && args[0] == "helo") { HeloTest.Run(Check, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
 if (args.Length > 0 && args[0] == "probe") { TiltTest.Probe(); return 0; }
-if (args.Length > 0 && args[0] == "tilt") { TiltTest.Run(Check, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
+if (args.Length > 0 && args[0] == "tilt") { { TiltTest.Cross(Check, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); TiltTest.Run(Check, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); } return failed; }
 if (args.Length > 0 && args[0] == "form") { FormationTest.Run(Check, frames, verbose); Console.WriteLine($"{runs - failed}/{runs} passed"); return failed; }
 if (args.Length == 0 || args[0] != "terrain") foreach (var upset in new[] { "", "strong engine", "weak engine", "gusts", "blocked", "no wire", "ship turns", "wrong deck speed", "wrong authority", "hill" })
 foreach (var (name, plane, va, ra, rl2) in landers)

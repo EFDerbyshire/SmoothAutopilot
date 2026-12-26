@@ -5,11 +5,13 @@ using static UnityEngine.Mathf;
 
 internal class Craft
 {
+	// The real one answers more slowly than its parts suggest, so tests can also make it heavier to turn and its flaps weaker.
+	internal static float FlapK = 1, HeavyK = 1;
 	internal const float dt = 0.02f, D = 57.29578f;
 	internal Vector3 pos, v, wind, X = Vector3.right, Y = Vector3.up, Z = Vector3.forward, w; // w: turning about its own axes, as Unity counts it
 	internal float mass, throttle = 0.4f, axis, pitch, roll, yaw; // stick after the game's sign: pitch + is nose down
 	internal readonly string Kind; internal readonly bool Tilt, Ibis;
-	private readonly float[][] parts; private Vector3 inertia, center, comp, was; private float power, ask, governor;
+	private readonly float[][] parts; private Vector3 inertia, center, comp, was; private float power, ask, governor, governing;
 	internal float Pitch => Asin(Clamp(Z.y, -1, 1)); internal float Bank => Atan2(-X.y, Y.y); internal float Nose => Atan2(Z.x, Z.z); internal Vector3 Air => v - wind;
 	internal FlightState State => new() { Speed = Air.magnitude, Altitude = pos.y, ClimbRate = v.y, Pitch = Pitch, Bank = Bank, PitchRate = -w.x, RollRate = -w.z, YawRate = w.y, Track = v.x * v.x + v.z * v.z < 64 ? Nose : Atan2(v.x, v.z) };
 	internal Rotors Rotors => new() { PitchRate = Min(Max3.x, 9.81f * GLimit / Max(Air.magnitude, 10)), YawRate = Max3.y, RollRate = Max3.z, Spin = Tilt ? 1 : rotors[0].speed / rotors[0].nominal, Sink = 4, Fans = Ibis, Vane = D * 0.1f * (Tilt ? 0.1f : 0.4f) * Clamp01((v.magnitude - 40) / 20) };
@@ -22,16 +24,16 @@ internal class Craft
 		foreach (var p in parts) { mass += p[3]; center += p[3] * new Vector3(p[0], p[1], p[2]); }
 		center /= mass;
 		foreach (var p in parts) { var a = new Vector3(p[0], p[1], p[2]) - center; inertia += (p[3]) * new Vector3(a.y * a.y + a.z * a.z + 0.7f, a.x * a.x + a.z * a.z + 0.7f, a.x * a.x + a.y * a.y + 0.7f); }
-		inertia *= 1 + 0.5f * extra / mass; mass += extra;
+		inertia *= HeavyK * (1 + 0.5f * extra / mass); mass += extra;
 		rotors = Tilt ? new Rotor[0] : Ibis ? new[] { new Rotor(this, new(0, 2.11f, 0), new(0, 1, 0.04f), 1, 1), new Rotor(this, new(0, 1.05f, 0), new(0, 1, 0.04f), -1, 1) } : new[] { new Rotor(this, new(0, 2.06f, 0.1f), new(0.03f, 1, 0.03f), 1, 0) };
 		props = Tilt ? new[] { new Prop(-8.16f, 1.88f, 6.77f, -1), new Prop(8.16f, 1.88f, 6.77f, 1), new Prop(-10.47f, 2.6f, -5.05f, 1), new Prop(10.47f, 2.6f, -5.05f, -1) } : new Prop[0];
-		axis = Tilt ? 0.18f : 0.5f; wing = 0; power = (Tilt ? 4 * 4.725e6f : 3e6f) * 0.5f; ask = power; tiltAt = axis;
+		axis = Tilt ? 0.18f : 0.5f; wing = 0; power = (Tilt ? 4 * 4.725e6f : 3e6f) * 0.5f; ask = power; governor = 0.5f; tiltAt = axis;
 	}
 
 	internal Vector3 World(Vector3 b) => b.x * X + b.y * Y + b.z * Z;
 	internal Vector3 Local(Vector3 a) => new(Vector3.Dot(a, X), Vector3.Dot(a, Y), Vector3.Dot(a, Z));
 
-	internal readonly Rotor[] rotors; internal readonly Prop[] props; internal float wing, tiltAt; private readonly float[] wings = new float[4]; private readonly float[] fans = new float[2];
+	internal readonly Rotor[] rotors; internal readonly Prop[] props; internal float wing, tiltAt; private readonly float[] wings = new float[4], flaps = new float[4]; private readonly float[] fans = new float[2];
 
 	// Blades as in SwashRotor and RotorShaft, all in the aircraft's own axes.
 	internal class Rotor
@@ -118,7 +120,7 @@ internal class Craft
 
 		Vector3 force = default, moment = default; float total = 0; foreach (var r in rotors) total += r.Request; foreach (var p in props) total += p.Request(throttle);
 		float[] fan = { 0, 0 }; if (Ibis) for (int i = 0; i < 2; i++) { fan[i] = Clamp01((axis - 0.53f) / 0.47f) - Clamp01((0.47f - axis) / 0.47f) + yaw * (i == 0 ? 0.5f : -0.5f); total += Min(1.1e6f * Max(Abs(fan[i]), 0.025f), 1.1e6f); }
-		float have = Tilt ? 4 * 4.725e6f : Ibis ? 4.52e6f : 3.44e6f; governor += (Min(total / have, 1.6f) - governor) * dt / 0.4f; power += Clamp(have * Clamp01(governor) - power, -have / 2 * dt, have / 2 * dt); float share = power / Max(total, 1); ask = share;
+		float have = Tilt ? 4 * 4.725e6f : Ibis ? 4.52e6f : 3.44e6f; governor = SmoothDamp(governor, total / have, ref governing, Ibis ? 0.1f : 0.5f, 1000, dt); power = have * Clamp01(governor); float share = power / Max(total, 1); ask = share;
 		foreach (var r in rotors) { var (f, m) = r.Step(r.Request * share, pos.y); force += f; moment += m; }
 		if (Ibis) { for (int i = 0; i < 2; i++) { float p = Min(1.1e6f * Max(Abs(fan[i]), 0.025f), 1.1e6f) * share, t = Pow(2 * 1.225f * p * p, 0.3333f) * Sign(fan[i]); if (Abs(fan[i]) < 0.025f) t = 0; fans[i] += (t - fans[i]) * dt / 0.12f; var f = new Vector3(0, 0, fans[i]); force += f; moment += Vector3.Cross(new Vector3(i == 0 ? -2.11f : 2.11f, -0.45f, -5.98f) - center, f); } }
 		else if (!Tilt) moment += new Vector3(0, Clamp(yaw * 14000, -17e3f, 17e3f) * 8.5f, 0);
@@ -135,8 +137,14 @@ internal class Craft
 		{
 			var arm = new Vector3(p[0], p[1], p[2]) - center; var l = Local(Air) + Vector3.Cross(w, arm); float sq = l.sqrMagnitude; if (sq < 0.01f) continue; bool upright = p[7] > 0; float g = p[8] > 0 ? (wings[(p[0] > 0 ? 1 : 0) + (p[2] < 0 ? 2 : 0)] - 90) / D : 0; // the wing lies flat at 90
 			Vector3 chord = new(0, -Sin(g), Cos(g)), face = upright ? Vector3.right : new Vector3(0, Cos(g), Sin(g)), span = upright ? Vector3.up : Vector3.right; float a = -Atan2(Vector3.Dot(l, face), Vector3.Dot(l, chord)), cl, cd;
-			if (Tilt && p[8] > 0 && p[4] > 5 && p[4] < 7.5f) a += Clamp((p[2] > 0 ? -1 : 1) * pitch * -0.3f * -1 + (p[0] > 0 ? -1 : 1) * roll * 0.3f, -0.5f, 0.5f) * (p[2] > 0 ? 1 : 1);
-			if (p[6] < 0) { cl = 1.8f * Sin(5 * a); cd = 1.5f * (1 - Cos(2 * a)) + 0.02f; } else if (Tilt) { cl = 1.5f * Sin(Clamp(Abs(a) < 0.5f ? a * PI : Sign(a) * (PI / 2 + (Abs(a) - 0.5f) * PI / 2), -PI, PI)); cd = 0.003f + 0.2f * Clamp01(Abs(a) / 1.5f); } else { cl = Clamp(5 * a, -1, 1) * Clamp01((1.57f - Abs(a)) * 2); cd = Lerp(0.013f, 0.6f, Abs(a) / 1.5f); }
+			if (Tilt && p[8] > 0 && p[4] > 5 && p[4] < 7.5f)
+			{
+				// The flaps move slowly, and the wing before them turns their air by up to half a radian.
+				int i = (p[0] > 0 ? 1 : 0) + (p[2] < 0 ? 2 : 0); float full = Clamp((p[2] > 0 ? -1 : 1) * pitch * 0.52f + (p[0] > 0 ? -1 : 1) * roll * 0.26f, -0.6f, 0.6f); flaps[i] = MoveTowards(flaps[i], full, 25 / D * dt); a = MoveTowards(a, 0, 0.5f) + FlapK * flaps[i];
+			}
+			// The inner wings are set at an angle, the front ones more.
+			else if (Tilt && p[8] > 0 && p[4] > 11) a += (p[2] > 0 ? 0.14f : 0.052f);
+			if (p[6] < 0) { cl = 1.8f * Sin(5 * a); cd = 1.5f * (1 - Cos(2 * a)) + 0.02f; } else if (Tilt) { float b = Abs(a), k = Clamp01(b - 0.5f); cl = Sign(a) * (b < 0.5f ? 3.81f * b * (1 - 2 * b) * (1 - 2 * b) + 1.5f * 4 * b * b * (3 - 4 * b) : 1.5f * (1 - k * k * (3 - 2 * k))); cd = 0.003f + 0.2f * SmoothStep(0, 1, b / 1.5f); } else { cl = Clamp(5 * a, -1, 1) * Clamp01((1.57f - Abs(a)) * 2); cd = Lerp(0.013f, 0.6f, Abs(a) / 1.5f); }
 			var n = Vector3.Cross(l, span).normalized; if (Vector3.Dot(n, face) < 0) n = -n; var part = 0.5f * 1.225f * sq * (p[4] * cl * n - (p[4] * cd + 0.5f * p[5]) * l.normalized); force += part; moment += Vector3.Cross(arm, part);
 		}
 		v += (World(force) / mass - 9.81f * Vector3.up) * dt; pos += v * dt; var gyro = new Vector3((inertia.y - inertia.z) * w.y * w.z, (inertia.z - inertia.x) * w.z * w.x, (inertia.x - inertia.y) * w.x * w.y);
