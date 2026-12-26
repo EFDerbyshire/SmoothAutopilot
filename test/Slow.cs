@@ -33,7 +33,7 @@ internal static class SlowTest
 			throttle = Clamp01(power); rpm += Clamp(throttle - rpm, -spool, spool) * dt; float shake = angle;
 			angle += Clamp(Max(wantAngle, Read.MinAngle) - angle, -swing * dt, swing * dt); shake = (angle - shake) / dt;
 			var body = new Body(pitch, bank, nose); var air = body.ToBody(Air); float s = Max(air.magnitude, 0.1f), al = Atan2(-air.y, Max(air.z, 1)) * D, q2 = s * s * Clamp01(air.z / s); alpha = al;
-			// Measured on the VT-7 in test flights: the flaps come down below about 120 m/s and double the lift. The wings stall at 16 degrees.
+			// Measured on the VT-7 in recorded flights: the flaps come down below about 120 m/s and double the lift. The wings stall at 16 degrees.
 			float share = s / Flying, flaps = InverseLerp(1.35f, 1.1f, share), at = al < 16 ? Max(al, -16) : Max(16 - (al - 16) * 0.7f, 4), wing = lift * Laws.G * (Lerp(0.1f, 0.52f, flaps) + Lerp(0.155f, 0.178f, flaps) * at) * q2 / (Flying * Flying);
 			float drag = (Lerp(1.1f, 2.6f, flaps) + 0.02f * at * at) * 1e-4f * 9216 * q2 / (Flying * Flying);
 			var jet = Read; var a = body.ToWorld(new Vector3(-0.0015f * s * air.x * lift, wing + jet.Thrust * Sin(angle / D) * (1 + fan), jet.Thrust * Cos(angle / D) - drag));
@@ -140,6 +140,11 @@ internal static class SlowTest
 							Check((closest > 10 || least > 0 && run < 2000) && slow > 0.85f * least && stall < 15 && t < 200, $"hill {kind.Item1} {x.mass:F0} kg lift {lift} lag {lag}, {rise} m in {run} m, {near} m ahead, from {begin:F0} m/s: closest {closest:F0} m, slowest {slow:F0} m/s, angle of attack {stall:F0}, took {t:F0} s to z {x.pos.z:F0}");
 						}
 
+		// A ship like the Cursor, with its bridge on the left: come alongside on the right, also when coming from the left. One without: stay on this side.
+		float Cursor(float right, float ahead) => right is < -20 or > 22 ? -9 : right < -12 ? 15 : 0;
+		Check(Abs(PadLaw.Alongside(-500, 10, Cursor) - 35) < 1, $"alongside on the clear side: {PadLaw.Alongside(-500, 10, Cursor)}");
+		foreach (float side in new[] { -1f, 1f }) { float at = PadLaw.Alongside(side * 500, 10, (r, _) => Abs(r) < 22 ? 0 : -9); Check(Abs(at - side * 35) < 1, $"alongside on the near side: {at}"); }
+
 		// Vertical landings: straight in, from the wrong side, from close by, and on a ship that sails and turns.
 		foreach (var kind in Jets)
 			foreach (float weight in new[] { 0.1f, 0.5f })
@@ -152,21 +157,21 @@ internal static class SlowTest
 						// A control tower 30 m high and 50 m from the pad, on the way in. 0.9.0 flew into one at Opal Airport.
 						float sill = 0, gap = 999, look = 0; Vector2 tower = new Vector2(start.x, start.z).normalized * 50; if (ship > 0) tower = new Vector2(-Sin(dc), -Cos(dc)) * 50;
 						float Build(Vector2 p) => (p - tower).magnitude < 18 ? 30 : 0;
-						var pad = new PadLaw(x.Flying, 30 / D, x.pos, ship > 0 ? dc : null);
+						var pad = new PadLaw(x.Flying, 30 / D, x.pos, ship > 0 ? dc : null) { Beside = ship == 0 ? 0 : spin > 0 ? 36 : -40 }; float close = 99;
 						for (; t < 900; t += dt)
 						{
-							dc += spin * dt; var moving = new Vector3(Sin(dc), 0, Cos(dc)) * ship; deck += moving * dt; var from = x.pos - deck; if (ship > 0) pad.Turn(dc);
-							bool contact = from.y <= 0 && pad.Phase == PadPhase.Down; if ((look -= dt) <= 0) { look = 0.5f; sill = PadLaw.Floor(from, x.v, pad.Phase, Build); } if ((new Vector2(from.x, from.z) - tower).magnitude < 26) gap = Min(gap, from.y - 30); pad.Step(from, x.v, moving, 150, sill, contact, false, dt); if (contact) { down = -x.v.y; drift = new Vector2(x.v.x - moving.x, x.v.z - moving.z).magnitude; miss = new Vector2(from.x, from.z).magnitude; break; }
+							dc += spin * dt; var moving = new Vector3(Sin(dc), 0, Cos(dc)) * ship; deck += moving * dt; var from = x.pos - deck; if (ship > 0) { pad.Turn(dc); tower = new Vector2(-Sin(dc), -Cos(dc)) * 50; }
+							bool contact = from.y <= 0 && pad.Phase == PadPhase.Down; if ((look -= dt) <= 0) { look = 0.5f; sill = PadLaw.Floor(from, x.v, pad.Phase, Build); } if ((new Vector2(from.x, from.z) - tower).magnitude < (ship > 0 ? 22 : 26)) gap = Min(gap, from.y - 30); pad.Step(from, x.v, moving, 150, sill, contact, false, dt); if (contact) { down = -x.v.y; drift = new Vector2(x.v.x - moving.x, x.v.z - moving.z).magnitude; miss = new Vector2(from.x, from.z).magnitude; break; }
 							var s = x.State; bool was = on; on = SlowLaw.Use(on, s.Speed, pad.Speed, x.Flying, x.angle); if (on != was) { if (on) law.Reset(s); else { plane.Reset(s); sl.Reset(s.Speed, x.throttle); } }
 							if (on) { var (ps, rs, ys) = law.Step(s, x.Stick, x.Read, x.v, pad.Wanted, Vector3.zero, x.Air, x.nose, pad.Course, pad.Phase == PadPhase.Down ? PadLaw.Level : x.Alpha, dt); x.Fly(ps, rs, ys, law.Power - 0.075f, law.Angle); }
 							else { var (rs, ys) = plane.Track(s, x.Stick, pad.Track, 30 / D, dt, PlaneLaw.TurnGain); float ps = plane.Altitude(s, x.Stick, pad.Height + deck.y, s.Speed * Sin(10 / D), s.Speed * Sin(10 / D), dt); sl.Approach(s.Speed, pad.Speed, x.Read.MaxThrust, 0.89f, dt, 5, -4); x.Fly(ps, rs, ys, sl.Throttle, 0); if (sl.Throttle <= 0) x.v -= 0.5f * dt * x.v.normalized; }
-							if (pad.Phase != PadPhase.Down) lowest = Min(lowest, from.y); if (on) { tilt = Max(tilt, Abs(x.bank) * D); stall = Max(stall, x.Air.magnitude > 30 ? x.alpha : 0); } if (pad.Phase >= PadPhase.Approach) passed = Max(passed, Vector3.Dot(from, new Vector3(Sin(pad.Course), 0, Cos(pad.Course)))); if (x.pos.y < -5 || float.IsNaN(x.pos.x)) break;
+							if (pad.Phase != PadPhase.Down) lowest = Min(lowest, from.y); if (ship > 0 && pad.Phase is PadPhase.Approach or PadPhase.Beside && Abs(from.x * Sin(dc) + from.z * Cos(dc)) < 40) close = Min(close, Sign(pad.Beside) * (from.x * Cos(dc) - from.z * Sin(dc))); if (on) { tilt = Max(tilt, Abs(x.bank) * D); stall = Max(stall, x.Air.magnitude > 30 ? x.alpha : 0); } if (pad.Phase >= PadPhase.Approach) passed = Max(passed, Vector3.Dot(from, new Vector3(Sin(pad.Course), 0, Cos(pad.Course)))); if (x.pos.y < -5 || float.IsNaN(x.pos.x)) break;
 							if (verbose && Environment.GetEnvironmentVariable("SHOW") == $"pad {kind.Item1} {weight} {lift} {start.x} {start.z}" && (int)(t / dt) % 200 == 0) Console.WriteLine($"  t {t:F0} {pad.Phase} {(on ? "nozzles" : "wings")} from {from.x:F0} {from.y:F0} {from.z:F0} v {s.Speed:F0} want {pad.Speed:F0} h {pad.Height:F0} climb {x.v.y:F1}/{pad.Wanted.y:F1} pitch {x.pitch * D:F1} alpha {x.alpha:F1} bank {x.bank * D:F0} nose {x.nose * D:F0} track {pad.Track * D:F0} thr {x.throttle:F2} angle {x.angle:F0}");
 						}
-						Check(down > 0 && down < 1.8f && drift < 1.2f && miss < 6 && x.pitch * D < 4.5f && lowest > 5 && tilt < 37 && stall < 15 && passed < 40 && gap > 4, $"pad {kind.Item1} {x.mass:F0} kg lift {lift} lag {lag} stick {strong} wind {wind} from {start} ship {ship}: down after {t:F0} s at {down:F1} m/s, drifting {drift:F1} m/s, {miss:F1} m off, nose {x.pitch * D:F1} up, lowest before {lowest:F0} m, tilt {tilt:F0}, angle of attack {stall:F0}, overshot {passed:F0} m, {gap:F0} m over the tower");
+						Check(down > 0 && down < 1.8f && drift < 1.2f && miss < 6 && x.pitch * D < 4.5f && lowest > 5 && tilt < 37 && stall < 15 && passed < 40 && gap > 4 && close > 28, $"pad {kind.Item1} {x.mass:F0} kg lift {lift} lag {lag} stick {strong} wind {wind} from {start} ship {ship}: down after {t:F0} s at {down:F1} m/s, drifting {drift:F1} m/s, {miss:F1} m off, nose {x.pitch * D:F1} up, lowest before {lowest:F0} m, tilt {tilt:F0}, angle of attack {stall:F0}, overshot {passed:F0} m, {gap:F0} m over the tower, {close:F0} m beside the ship");
 					}
 
-		// Test flight: switched on at 31 m/s, 50 m up, behind a Tarantula that climbs, speeds up to 77 m/s and more, then slows down. It shot 200 m above it.
+		// A recorded flight: switched on at 31 m/s, 50 m up, behind a Tarantula that climbs, speeds up to 77 m/s and more, then slows down. It shot 200 m above it.
 		foreach (var kind in Jets)
 			foreach (float weight in new[] { 0.35f, 0.85f })
 				foreach (var (lift, lag, strong) in new[] { (1f, 0.4f, 1f), (0.6f, 0.7f, 0.5f), (1.3f, 0.3f, 2f) })
