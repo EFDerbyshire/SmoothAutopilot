@@ -67,6 +67,7 @@ internal class HeloLaw
 		turning += (Laws.AngleError(noseBefore, nose) / dt - turning) * dt / 0.1f;
 		noseBefore = nose;
 
+		wanted = Round(wanted, velocity, (r.Tilts ? 15f : 20f) * Mathf.Deg2Rad);
 		Vector3 ahead = new(Mathf.Sin(nose), 0f, Mathf.Cos(nose)), right = new(ahead.z, 0f, -ahead.x);
 		float through = new Vector2(air.x, air.z).magnitude, over = new Vector2(velocity.x, velocity.z).magnitude, fast = Mathf.InverseLerp(12f, 30f, Mathf.Min(over, through));
 		// Sinking into its own downwash takes the lift away.
@@ -100,6 +101,17 @@ internal class HeloLaw
 		Fan = r.Fans ? Mathf.Clamp(Fan + want * dt, -reach, reach) : 0f;
 
 		return Stick(s, r, velocity, air, nose, heading, over, fast);
+	}
+
+	// Told to go the other way, it flies a turn with this bank and keeps its speed, instead of stopping and starting again.
+	internal static Vector3 Round(Vector3 wanted, Vector3 velocity, float bank)
+	{
+		Vector2 to = new(wanted.x, wanted.z), over = new(velocity.x, velocity.z);
+		if (to.magnitude < 15f || over.magnitude < 15f) return wanted;
+		float now = Mathf.Atan2(over.x, over.y), most = Laws.G * Mathf.Tan(bank) / (0.5f * over.magnitude), off = Laws.AngleError(now, Mathf.Atan2(to.x, to.y));
+		if (Mathf.Abs(off) <= most) return wanted;
+		float way = now + Mathf.Sign(off) * most;
+		return new Vector3(to.magnitude * Mathf.Sin(way), wanted.y, to.magnitude * Mathf.Cos(way));
 	}
 
 	// While it is still much slower than wanted, it only turns as hard as it needs to at its own speed. Otherwise it would swing from side to side.
