@@ -15,7 +15,7 @@ internal static class Panel
 	private static bool open, typing, mouseTaken;
 	private static Rect window = new(40f, 300f, Width, 0f);
 	private static VerticalMode shownMode;
-	private static bool shownHold, shownSpeeds, shownFormation;
+	private static bool shownHold, shownSpeeds, shownFormation, shownRecovery;
 	private static int shownPoints;
 	private static string editing, buffer = "";
 	private static Action<float> apply;
@@ -64,12 +64,13 @@ internal static class Panel
 		var before = GUI.matrix;
 		GUI.matrix = Matrix4x4.Scale(new Vector3(Scale, Scale, 1f));
 		if (Event.current.type == EventType.MouseDown && !window.Contains(Event.current.mousePosition)) Leave(true);
-		if (Event.current.type == EventType.Layout && (shownMode != Flight.Vertical.Mode || shownSpeeds != Flight.TwoSpeeds || shownFormation != Flight.InFormation))
+		if (Event.current.type == EventType.Layout && (shownMode != Flight.Vertical.Mode || shownSpeeds != Flight.TwoSpeeds || shownFormation != Flight.InFormation || shownRecovery != Flight.OnCarrier))
 		{
 			// Unity only ever grows a window by itself.
 			shownMode = Flight.Vertical.Mode;
 			shownSpeeds = Flight.TwoSpeeds;
 			shownFormation = Flight.InFormation;
+			shownRecovery = Flight.OnCarrier;
 			window.height = 0f;
 		}
 		bool hold = RouteMap.Hold != null || Listed > 0;
@@ -308,6 +309,17 @@ internal static class Panel
 				else Flight.Land(true);
 			}
 		});
+		// Only while it can still choose.
+		if (shownRecovery) Row("CARRIER", Flight.BeforeApproach, () =>
+		{
+			RecoveryButton("CASE I", CarrierLanding.CaseI);
+			RecoveryButton("CASE III", CarrierLanding.CaseIII);
+		});
+	}
+
+	private static void RecoveryButton(string label, CarrierLanding way)
+	{
+		if (GUILayout.Button(label, Style(Plugin.Recovery.Value == way))) Flight.Recover(way);
 	}
 
 	private static void ShapeButton(string label, FormationShape shape)

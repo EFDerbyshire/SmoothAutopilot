@@ -49,13 +49,16 @@ internal static class Autoland
 			if (airbase == null) return "LAND";
 			string phase = Landing.Phase switch
 			{
+				LandingPhase.Pattern when !Landing.Early && Landing.Waiting == null => "downwind",
+				LandingPhase.Initial => "passing the ship",
+				LandingPhase.Break => "turning back",
 				LandingPhase.Pattern => Landing.Waiting == null ? $"approach at {UnitConverter.SpeedReading(Landing.Speed)}" : $"another circle, {Landing.Waiting}",
 				LandingPhase.Final => "final",
 				LandingPhase.Flare => "touching down",
 				LandingPhase.GoAround => "going around",
 				_ => "braking",
 			};
-			return $"LAND {Name}, {phase}, {UnitConverter.DistanceReading(Vector3.Distance(aircraft.GlobalPosition().AsVector3(), Touchdown))}";
+			return $"LAND {Name}, {(!Landing.Hook ? "" : Landing.Overhead ? "CASE I, " : "CASE III, ")}{phase}, {UnitConverter.DistanceReading(Vector3.Distance(aircraft.GlobalPosition().AsVector3(), Touchdown))}";
 		}
 	}
 
@@ -66,7 +69,7 @@ internal static class Autoland
 		var data = a.GetAircraftParameters();
 		bool hook = a.weaponManager.HasTailHook();
 		// The same landing speed as the game's AI, 5 m/s faster for safety.
-		float speed = Mathf.Sqrt(Mathf.Clamp(a.GetMass() / a.definition.aircraftInfo.maxWeight, 0.2f, 1f)) * data.landingSpeed + 5f;
+		speed = Mathf.Sqrt(Mathf.Clamp(a.GetMass() / a.definition.aircraftInfo.maxWeight, 0.2f, 1f)) * data.landingSpeed + 5f;
 		query = new RunwayQuery
 		{
 			RunwayType = RunwayQueryType.Landing,
@@ -88,18 +91,27 @@ internal static class Autoland
 
 		gear = a.GetComponentsInChildren<LandingGear>();
 		hooks = a.GetComponentsInChildren<TailHook>();
+		Begin(maxBank);
+		return null;
+	}
+
+	private static float speed;
+
+	// Also to start over after choosing CASE I or CASE III.
+	internal static void Begin(float maxBank)
+	{
+		bool hook = query.TailHook;
 		nearer = 0f;
 		float before = Vector3.Distance(runway.GetStart().GlobalPosition().AsVector3(), Touchdown);
 		nearer = Mathf.Clamp(6f * (speed - 80f), 0f, Mathf.Max(before - 100f, 0f));
 		before -= nearer;
 		var touchdown = Touchdown;
-		Landing = new Landing(Heading, speed, maxBank, runway.Runway.Length, before, runway.Runway.GetWidth(), hook && runway.Runway.Arrestor);
+		Landing = new Landing(Heading, speed, maxBank, runway.Runway.Length, before, runway.Runway.GetWidth(), hook && runway.Runway.Arrestor, hook && runway.Runway.Arrestor && Plugin.Recovery.Value == CarrierLanding.CaseI);
 		shown = LandingPhase.Pattern;
 		blocked = false;
 		nextCheck = nextLog = 0f;
 		Landing.Start(Read(), point => Height(point, touchdown));
-		Plugin.Log.LogInfo($"Autoland: {Name}, {runway.Runway.Length:F0} x {runway.Runway.GetWidth():F0} m, heading {Heading * Mathf.Rad2Deg:F0}, {(Landing.Hook ? "with hook, " : "")}approach at {speed:F0} m/s, turn radius {Landing.Radius:F0} m");
-		return null;
+		Plugin.Log.LogInfo($"Autoland: {Name}, {runway.Runway.Length:F0} x {runway.Runway.GetWidth():F0} m, heading {Heading * Mathf.Rad2Deg:F0}, {(Landing.Hook ? $"with hook, {Plugin.Recovery.Value}, " : "")}approach at {speed:F0} m/s, turn radius {Landing.Radius:F0} m");
 	}
 
 	internal static void Stop()
@@ -173,14 +185,15 @@ internal static class Autoland
 		blocked = !strip.IsSuitable(query) || aircraft.NetworkHQ.GetActiveAircraft(false).Any(other => other != aircraft && other.radarAlt < 1f
 			&& Vector3.Distance(other.transform.position, strip.GetNearestPoint(other.transform, false)) < 0.5f * strip.GetWidth());
 		floor = 0f;
-		if (Landing.Phase is not (LandingPhase.Pattern or LandingPhase.GoAround)) return;
+		if (Landing.Phase is not (LandingPhase.Pattern or LandingPhase.Initial or LandingPhase.Break or LandingPhase.GoAround)) return;
 		var touchdown = Touchdown;
 		int ahead = Mathf.CeilToInt(s.Velocity.magnitude * 60f / 500f);
 		float highest = float.MinValue;
 		// Straight on for the first half minute too, because it may still be turning onto the planned path.
 		for (int i = 0; i <= ahead / 2; i++) highest = Mathf.Max(highest, Height(s.Position + i * 500f * s.Velocity.normalized, touchdown));
-		if (Landing.Phase == LandingPhase.Pattern) foreach (var point in Landing.Path(s.Position).Take(ahead)) highest = Mathf.Max(highest, Height(point, touchdown));
-		floor = highest + GroundMargin;
+		if (Landing.Phase is LandingPhase.Pattern or LandingPhase.Break) foreach (var point in Landing.Path(s.Position).Take(ahead)) highest = Mathf.Max(highest, Height(point, touchdown));
+		// CASE I ends lower than that, over the open sea.
+		floor = highest + (Landing.Hook && highest < 2f - touchdown.y ? 40f : GroundMargin);
 	}
 
 	// Returns false once there is nothing left to fly to.
@@ -208,10 +221,11 @@ internal static class Autoland
 			}
 		}
 		if (Landing.Hook && Landing.Near(state.Position)) Reserve();
-		if (Landing.Hook && Landing.Phase == LandingPhase.Final && Time.timeSinceLevelLoad > nextLog)
+		if (Landing.Hook && (Landing.Phase == LandingPhase.Final || Landing.Overhead && !Landing.Early) && Time.timeSinceLevelLoad > nextLog)
 		{
-			nextLog = Time.timeSinceLevelLoad + 5f;
-			Plugin.Log.LogInfo($"Autoland: {Landing.Lineup}, heading {Heading * Mathf.Rad2Deg:F1}, deck speed {Flat(runway.Runway.GetVelocity())}");
+			nextLog = Time.timeSinceLevelLoad + (Landing.Overhead ? 2f : 5f);
+			if (Landing.Overhead) Plugin.Log.LogInfo($"CASE I: {Landing.Phase}, at {state.Position}, height {state.Height:F0} of {(Landing.UseClimb ? Landing.Slope * state.Position.magnitude : Landing.Height):F0} m, {state.Airspeed:F0} of {Landing.Speed:F0} m/s, climbing {state.ClimbRate:F1} m/s, bank {Mathf.DeltaAngle(aircraft.transform.eulerAngles.z, 0f):F0} of {Landing.Bank(state.Airspeed) * Mathf.Rad2Deg:F0}");
+			if (Landing.Phase == LandingPhase.Final) Plugin.Log.LogInfo($"Autoland: {Landing.Lineup}, heading {Heading * Mathf.Rad2Deg:F1}, deck speed {Flat(runway.Runway.GetVelocity())}");
 		}
 		if (Landing.Phase != shown)
 		{
@@ -230,7 +244,7 @@ internal static class Autoland
 	{
 		if (airbase == null || aircraft == null) yield break;
 		var touchdown = Flat(Touchdown);
-		if (Landing.Phase == LandingPhase.Pattern) foreach (var point in Landing.Path(Flat(aircraft.GlobalPosition().AsVector3()) - touchdown)) yield return touchdown + point;
+		foreach (var point in Landing.Plan(Flat(aircraft.GlobalPosition().AsVector3()) - touchdown)) yield return touchdown + point;
 		yield return touchdown;
 	}
 }

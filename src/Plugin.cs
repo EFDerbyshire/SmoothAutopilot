@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SmoothAutopilot;
 
-[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.11.2")]
+[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.12.0")]
 [BepInDependency(OldAutopilot.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BaseUnityPlugin
 {
@@ -17,6 +17,7 @@ public class Plugin : BaseUnityPlugin
 	internal static ConfigEntry<TurnDirection> HoldTurns;
 	internal static ConfigEntry<TurnDirection> FormationSide;
 	internal static ConfigEntry<FormationShape> Shape;
+	internal static ConfigEntry<CarrierLanding> Recovery;
 	internal static ConfigEntry<bool> Guard;
 	internal static ConfigEntry<float> HoldMinutes, TerrainHeight, Spacing, DescentAngle, MaxClimb, MaxDescent, MaxBank, MaxThrottle, StickLimit;
 	private float heldSince, nextRepeat;
@@ -44,6 +45,7 @@ public class Plugin : BaseUnityPlugin
 		Shape = Config.Bind("Formation", "Shape", FormationShape.Wedge, "Wedge is beside and behind the leader, Column behind, Line beside. Takes effect at once.");
 		FormationSide = Config.Bind("Formation", "Side", TurnDirection.Right, "Your side of the leader in a wedge or line. Takes effect at once.");
 		Spacing = Config.Bind("Formation", "Spacing", 150f, new ConfigDescription("Metres.", new AcceptableValueRange<float>(50f, 2000f)));
+		Recovery = Config.Bind("Autoland", "Carrier landing", CarrierLanding.CaseIII, "CaseIII comes straight in from far behind. CaseI flies past the carrier, turns back beside it and lands out of a tight left turn. Takes effect at the next landing.");
 		Guard = Config.Bind("Terrain", "GCAS", true, "Pulls up when you are about to fly into the ground, also while you fly by hand. Off while the landing gear is down.");
 		TerrainHeight = Config.Bind("Terrain", "Terrain following height", 100f, new ConfigDescription("Metres above the ground. Below 30 only counts over the sea.", new AcceptableValueRange<float>(9f, 1000f)));
 		MaxClimb = Config.Bind("Limits", "Steepest climb", 10f, new ConfigDescription("Degrees.", new AcceptableValueRange<float>(1f, 45f)));
@@ -116,6 +118,7 @@ public class Plugin : BaseUnityPlugin
 }
 
 internal enum TurnDirection { Right, Left }
+internal enum CarrierLanding { CaseIII, CaseI }
 
 // The state of the autopilot for the local player's vehicle.
 internal static class Flight
@@ -227,10 +230,11 @@ internal static class Flight
 	internal static bool HasNozzles => On && !ship && aircraft != null && Nozzles.Has(aircraft);
 
 	internal static bool OnRunway => On && Autoland.On;
+	internal static bool OnCarrier => OnRunway && Autoland.Landing.Hook;
 	internal static bool OnPad => On && PadLanding.On;
 	internal static bool Landing => OnRunway || OnPad;
 	// Still on the way there, at a speed the player can choose.
-	internal static bool BeforeApproach => OnPad ? PadLanding.Law.Phase == PadPhase.Transit : OnRunway && Autoland.Landing.Phase == LandingPhase.Pattern;
+	internal static bool BeforeApproach => OnPad ? PadLanding.Law.Phase == PadPhase.Transit : OnRunway && Autoland.Landing.Early;
 
 	// Whether waypoints decide the altitude and speed, where they have one.
 	private static bool vnav = true;
@@ -395,6 +399,15 @@ internal static class Flight
 		Climbing = false;
 		TargetSpeed = Mathf.Max(Autoland.Landing.FarSpeed, TargetSpeed);
 		Plugin.Say($"Autoland: {Autoland.Name}");
+	}
+
+	// Starts the way to the same carrier over.
+	internal static void Recover(CarrierLanding way)
+	{
+		if (Plugin.Recovery.Value == way || !OnCarrier || !BeforeApproach) return;
+		Plugin.Recovery.Value = way;
+		Autoland.Begin(LandingBank);
+		Autoland.Landing.FarSpeed = TargetSpeed;
 	}
 
 	// Lands straight down on the nearest helipad or runway, or on the next nearest one.
@@ -864,7 +877,7 @@ internal static class Flight
 		}
 		if (Landing)
 		{
-			if (Autoland.Step(dt)) FlyLanding(now, LandingBank, dt);
+			if (Autoland.Step(dt)) FlyLanding(now, dt);
 			else CancelTask(false);
 			return;
 		}
@@ -1185,7 +1198,7 @@ internal static class Flight
 		input.throttle = throttle.Throttle;
 	}
 
-	private static void FlyLanding(FlightState now, float bank, float dt)
+	private static void FlyLanding(FlightState now, float dt)
 	{
 		var landing = Autoland.Landing;
 		var input = aircraft.GetInputs();
@@ -1198,7 +1211,7 @@ internal static class Flight
 		now.Track = Mathf.Atan2(velocity.x, velocity.z);
 		bool rolling = landing.Phase is LandingPhase.Rollout or LandingPhase.Stopped;
 
-		var (roll, yaw) = plane.Track(now, authority, landing.Track, rolling ? 0f : bank, dt, landing.TurnGain);
+		var (roll, yaw) = plane.Track(now, authority, landing.Track, rolling ? 0f : landing.Bank(airspeed), dt, landing.TurnGain);
 		input.roll = roll;
 		input.yaw = yaw;
 		if (rolling)
