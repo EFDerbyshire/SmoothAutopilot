@@ -71,25 +71,25 @@ internal class HeloLaw
 		float through = new Vector2(air.x, air.z).magnitude, over = new Vector2(velocity.x, velocity.z).magnitude, fast = Mathf.InverseLerp(12f, 30f, Mathf.Min(over, through));
 		// Sinking into its own downwash takes the lift away.
 		wanted.y = Mathf.Clamp(wanted.y, -0.7f * r.Sink - 0.25f * through, 12f);
-		float up = Mathf.Clamp(1.2f * (wanted.y - velocity.y) + push.y, -2.5f, 2.5f);
+		// On its wings, small nose movements change the lift a lot, so it corrects its height more slowly than the nose can follow.
+		float up = Mathf.Clamp((r.Tilts ? Mathf.Lerp(1.2f, 0.8f, Mathf.InverseLerp(30f, 50f, through)) : 1.2f) * (wanted.y - velocity.y) + push.y, -2.5f, 2.5f);
 
 		// A slowing rotor needs less collective, whatever the height.
 		float most = Mathf.Clamp01(lever - 4f * (0.96f - r.Spin));
 		float asked = lever + (up - measured.y) / Lift;
 		if (r.Tilts) return Tilt(s, r, wanted, push, velocity, air, nose, heading, ahead, right, up, through, fast, dt);
 		Collective = Mathf.MoveTowards(Collective, Mathf.Clamp(asked, 0f, most), 0.8f * dt);
-		// Height comes before speed: leaning less gives the rotor more lift.
-		float missing = asked > most + 0.02f ? Mathf.Max(up - measured.y, 0f) : 0f;
 
-		var change = 0.5f * (wanted - velocity) + push;
-		float forward = Mathf.Clamp(Vector3.Dot(change, ahead), -2.5f, 3f), aside = Mathf.Clamp(Vector3.Dot(change, right), -5f, 5f);
+		var change = Change(wanted, push, velocity, over);
+		float forward = Mathf.Clamp(Vector3.Dot(change.forward, ahead), -2.5f, 3f), aside = Mathf.Clamp(Vector3.Dot(change.aside, right), -5f, 5f);
 		// Close to its top speed, leaning further only takes lift away.
 		gaining += (Vector3.Dot(measured, ahead) - gaining) * dt / 2f;
 		forward = Mathf.Min(forward, Mathf.Lerp(3f, Mathf.Max(gaining, 0f) + 0.6f, Mathf.InverseLerp(40f, 60f, through)));
-		// Leaning back lifts as well. Without collective left to take away, it has to slow down more gently.
-		if (asked < 0f) forward = Mathf.Max(forward, Vector3.Dot(measured, ahead) + Mathf.Max(measured.y - up, 0f));
-		if (missing > 0f) forward = Mathf.Min(forward, Vector3.Dot(measured, ahead) - missing);
-		pitchCommand = Mathf.MoveTowards(pitchCommand, Mathf.Clamp(pitch - (forward - Vector3.Dot(measured, ahead)) / Laws.G, -MaxPitch, MaxPitch), 0.3f * dt);
+		// Leaning back lifts and leaning forward takes lift away, the more the faster it goes. So it only leans as far as the collective can still make up for,
+		// and past either end of the collective, leaning holds the height.
+		float bite = Lift * Laws.G / (Laws.G + 0.5f * through), now = Vector3.Dot(measured, ahead);
+		forward = Mathf.Clamp(forward, now - bite * asked, now + bite * (most - asked));
+		pitchCommand = Mathf.MoveTowards(pitchCommand, Mathf.Clamp(pitch - (forward - now) / Laws.G, -MaxPitch, MaxPitch), 0.3f * dt);
 		bankCommand = Mathf.MoveTowards(bankCommand, Mathf.Clamp(bank + (aside - Vector3.Dot(measured, right)) / Laws.G, -MaxLean, MaxLean), 0.5f * dt);
 
 		// The fans do what would otherwise take a lot of leaning.
@@ -100,6 +100,13 @@ internal class HeloLaw
 		Fan = r.Fans ? Mathf.Clamp(Fan + want * dt, -reach, reach) : 0f;
 
 		return Stick(s, r, velocity, air, nose, heading, over, fast);
+	}
+
+	// While it is still much slower than wanted, it only turns as hard as it needs to at its own speed. Otherwise it would swing from side to side.
+	private static (Vector3 forward, Vector3 aside) Change(Vector3 wanted, Vector3 push, Vector3 velocity, float over)
+	{
+		float most = Mathf.Max(over + 10f, 20f), asked = new Vector2(wanted.x, wanted.z).magnitude;
+		return (0.5f * (wanted - velocity) + push, 0.5f * (wanted * Mathf.Min(1f, most / Mathf.Max(asked, 1f)) - velocity) + push);
 	}
 
 	private (float pitch, float roll, float yaw) Stick(in FlightState s, in Rotors r, Vector3 velocity, Vector3 air, float nose, float heading, float over, float fast)
@@ -113,6 +120,8 @@ internal class HeloLaw
 		float vane = r.Vane * Laws.AngleError(Mathf.Atan2(velocity.x, velocity.z), nose);
 		// From how the angles should change to turning about the helicopter's own axes.
 		float cos = Mathf.Cos(s.Bank), sin = Mathf.Sin(s.Bank);
+		// A tiltwing's nose is slow to follow.
+		if (r.Tilts) nodding += nodding - s.PitchRate;
 		return (Mathf.Clamp((nodding * cos + yaw * sin) / r.PitchRate, -1f, 1f), Mathf.Clamp((rolling - yaw * Mathf.Sin(s.Pitch)) / r.RollRate, -1f, 1f), Mathf.Clamp((yaw * cos - nodding * sin + 0.5f * (yaw - turning) + vane) / r.YawRate, -1f, 1f));
 	}
 
@@ -123,8 +132,8 @@ internal class HeloLaw
 		wing += (r.Wing - wing) * dt / Smooth;
 		thrust += (r.Thrust - thrust) * dt / Smooth;
 		if (r.Share > 0.15f) full += (Mathf.Max(r.Thrust / r.Share, 5f) - full) * dt;
-		var change = 0.5f * (wanted - velocity) + push;
-		float forward = Mathf.Clamp(Vector3.Dot(change, ahead), -2f, 2f), aside = Mathf.Clamp(Vector3.Dot(change, right), -5f, 5f);
+		var change = Change(wanted, push, velocity, new Vector2(velocity.x, velocity.z).magnitude);
+		float forward = Mathf.Clamp(Vector3.Dot(change.forward, ahead), -2f, 2f), aside = Mathf.Clamp(Vector3.Dot(change.aside, right), -5f, 5f);
 		float gained = Vector3.Dot(measured, ahead), rise = up - measured.y, gain = forward - gained;
 
 		float lean = wing - pitch, sin = Mathf.Sin(lean), cos = Mathf.Cos(lean), pull = Mathf.Max(thrust, 1f);

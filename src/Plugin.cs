@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SmoothAutopilot;
 
-[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.11.1")]
+[BepInPlugin("shire.smoothautopilot", "Smooth Autopilot", "0.11.2")]
 [BepInDependency(OldAutopilot.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BaseUnityPlugin
 {
@@ -1119,8 +1119,8 @@ internal static class Flight
 		// Never lower than 20 m above what lies ahead, and no faster than it can climb over that.
 		climb = Mathf.Max(Mathf.Clamp(climb, -6f, 6f), clear.climb);
 		float speed = Mathf.Clamp(Rotary ? Helicopter.Settle(TargetSpeed) : TargetSpeed, Nozzles.Slowest(aircraft), Mathf.Max(clear.speed, Nozzles.Slowest(aircraft)));
-		// Hovering means staying over the same place, whatever the wind.
-		HangOnNozzles(now, speed * new Vector3(Mathf.Sin(course), 0f, Mathf.Cos(course)) + climb * Vector3.up + Mathf.InverseLerp(5f, 15f, speed) * Flat(aircraft.GetWindVelocity()),
+		// The game shows speed over the ground, so helicopters fly that. Jets need the speed through the air for their wings, except when hovering over one place.
+		HangOnNozzles(now, speed * new Vector3(Mathf.Sin(course), 0f, Mathf.Cos(course)) + climb * Vector3.up + (Rotary ? 0f : Mathf.InverseLerp(5f, 15f, speed)) * Flat(aircraft.GetWindVelocity()),
 			Rotary ? speed * turning * new Vector3(Mathf.Cos(course), 0f, -Mathf.Sin(course)) : Vector3.zero, course, dt);
 	}
 

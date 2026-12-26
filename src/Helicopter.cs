@@ -52,7 +52,7 @@ internal static class Helicopter
 	internal static float Settle(float speed)
 	{
 		if (!Tilts || speed <= Slow) return speed;
-		float carried = Mathf.Max(Carried, Slow);
+		float carried = Mathf.Max(Carried + aircraft.GetWindVelocity().magnitude, Slow);
 		return speed >= carried ? speed : speed - Slow < carried - speed ? Slow : carried;
 	}
 	private const float Slow = 45f;

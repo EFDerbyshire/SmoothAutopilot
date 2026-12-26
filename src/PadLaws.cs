@@ -165,6 +165,12 @@ internal class PadLaw
 		if (Phase == PadPhase.Above) most = 5f;
 		sideways = Mathf.Clamp(sideways, -most, most);
 		to = slotting ? Mathf.Min(SlowLaw.Closing(left, 0.12f, Braking), fastest) * way : forward * ahead + sideways * right;
+		// The selected speed is over the ground, not on top of the ship's.
+		if (slotting)
+		{
+			float with = Vector3.Dot(moving, way), limit = Mathf.Max(fastest, moving.magnitude + 10f);
+			to = Vector3.ClampMagnitude(to, Mathf.Sqrt(with * with + limit * limit - moving.sqrMagnitude) - with);
+		}
 		Speed = (moving + to).magnitude;
 		Track = Mathf.Atan2((moving + to).x, (moving + to).z);
 		Gear |= reach < 1000f && speed < 0.8f * flying;

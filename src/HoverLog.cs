@@ -3,8 +3,8 @@ using UnityEngine;
 
 namespace SmoothAutopilot;
 
-// shortcut: only writes the log. Remove it once vertical landings are built from what it recorded.
-// Notes how your own aircraft behaves while it slows down to a hover, twice a second.
+// shortcut: only writes the log. Remove it once helicopters and the Tarantula fly well at every speed.
+// Notes how your own aircraft behaves while it slows down to a hover, and helicopters at any speed, twice a second.
 [HarmonyPatch(typeof(Aircraft), nameof(Aircraft.FilterInputs))]
 internal static class HoverLog
 {
@@ -30,7 +30,7 @@ internal static class HoverLog
 			wing = a.GetComponentInChildren<IWingAngleGauge>();
 			return;
 		}
-		if (!data.verticalLanding || Flight.IsShip(a) || a.disabled || a.radarAlt < 0.3f || a.speed > Mathf.Max(1.6f * data.landingSpeed, 60f) || passed is < 0f or > 1f) return;
+		if (!data.verticalLanding || Flight.IsShip(a) || a.disabled || a.radarAlt < 0.3f || !Helicopter.Is(a) && a.speed > Mathf.Max(1.6f * data.landingSpeed, 60f) || passed is < 0f or > 1f) return;
 		var input = a.GetInputs();
 		var body = a.cockpit.xform;
 		Vector3 moving = body.InverseTransformDirection(a.rb.linearVelocity - a.GetWindVelocity()), pull = body.InverseTransformDirection(force);
