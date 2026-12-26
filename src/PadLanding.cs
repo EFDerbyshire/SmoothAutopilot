@@ -55,6 +55,7 @@ internal static class PadLanding
 			{
 				PadPhase.Transit => "flying to the approach",
 				PadPhase.Approach => "approach",
+				PadPhase.Beside => blocked ? "alongside, waiting for the pad" : "alongside, matching its speed",
 				PadPhase.Above => blocked ? "waiting, something is in the way" : "above it",
 				_ => "going down",
 			};
@@ -120,10 +121,18 @@ internal static class PadLanding
 			nextCheck = 0.5f;
 			float size = pad != null ? pad.size : 40f;
 			blocked = aircraft.NetworkHQ.GetActiveAircraft(false).Any(o => o != null && o != aircraft && o.radarAlt < 3f && Vector3.Distance(o.GlobalPosition().AsVector3(), spot) < 0.5f * size);
+			// Until it lines up, because the ship may only take shape up close.
+			if (ship != null && Law.Phase == PadPhase.Transit)
+			{
+				float before = Law.Beside, sin = Mathf.Sin(Law.Course), cos = Mathf.Cos(Law.Course);
+				Law.Beside = PadLaw.Alongside(before != 0f ? before : from.x * cos - from.z * sin, aircraft.definition.width,
+					(right, ahead) => Ground.Height(new Vector2(spot.x + right * cos + ahead * sin, spot.z - right * sin + ahead * cos)) - spot.y);
+				if (Mathf.Abs(Law.Beside - before) > 5f) Plugin.Log.LogInfo($"Vertical landing: comes alongside {Mathf.Abs(Law.Beside):F0} m to the {(Law.Beside > 0f ? "right" : "left")}");
+			}
 			floor = PadLaw.Floor(from, velocity, Law.Phase, point => Ground.Height(new Vector2(spot.x, spot.z) + point) - spot.y);
 		}
 		bool contact = gear.Any(g => g != null && g.WeightOnWheel(0f)), cut = Law.Cut;
-		Law.Step(from, velocity, ship == null ? Vector3.zero : ship.rb.GetPointVelocity(new GlobalPosition(spot.x, spot.y, spot.z).ToLocalPosition()), cruise, floor, contact, blocked, dt);
+		Law.Step(from, velocity, ship == null ? Vector3.zero : ship.rb.GetPointVelocity(new GlobalPosition(spot.x + Law.Aim.x, spot.y, spot.z + Law.Aim.z).ToLocalPosition()), cruise, floor, contact, blocked, dt);
 		if (Law.Gear && aircraft.gearState == LandingGear.GearState.LockedRetracted) aircraft.SetGear(true);
 		if (Law.Cut && !cut) Plugin.Log.LogInfo($"Vertical landing: wheels touch at {from}, sinking {-velocity.y:F1} m/s, throttle {aircraft.GetInputs().throttle:F2}, wheels {string.Join(" ", gear.Select(g => g != null && g.WeightOnWheel(0f) ? "on" : "off"))}");
 		if (Law.Phase != shown)
