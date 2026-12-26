@@ -73,7 +73,7 @@ internal class HeloLaw
 		// Sinking into its own downwash takes the lift away.
 		wanted.y = Mathf.Clamp(wanted.y, -0.7f * r.Sink - 0.25f * through, 12f);
 		// On its wings, small nose movements change the lift a lot, so it corrects its height more slowly than the nose can follow.
-		float up = Mathf.Clamp((r.Tilts ? Mathf.Lerp(1.2f, 0.8f, Mathf.InverseLerp(30f, 50f, through)) : 1.2f) * (wanted.y - velocity.y) + push.y, -2.5f, 2.5f);
+		float up = Mathf.Clamp((r.Tilts ? Mathf.Lerp(1.2f, 0.6f, Mathf.InverseLerp(50f, 75f, through)) : 1.2f) * (wanted.y - velocity.y) + push.y, -2.5f, 2.5f);
 
 		// A slowing rotor needs less collective, whatever the height.
 		float most = Mathf.Clamp01(lever - 4f * (0.96f - r.Spin));
@@ -127,13 +127,15 @@ internal class HeloLaw
 		float turn = Laws.G * Mathf.Tan(s.Bank) / Mathf.Max(over, 15f) * fast;
 		float point = Laws.AngleError(nose, Laws.AngleError(0f, heading + fast * Laws.AngleError(heading, Mathf.Atan2(air.x, air.z))));
 		float yaw = Mathf.Clamp(turn + 0.8f * point, -0.5f, 0.5f);
-		float nodding = Mathf.Clamp(1.5f * (pitchCommand - s.Pitch), -0.3f, 0.3f), rolling = Mathf.Clamp(1.5f * Laws.AngleError(s.Bank, bankCommand), -0.5f, 0.5f);
+		// On its wings, a tiltwing's flaps answer so late that a quick correction only starts it nodding, and it doesn't stop by itself.
+		float gently = r.Tilts ? Mathf.InverseLerp(55f, 80f, over) : 0f;
+		float nodding = Mathf.Clamp(Mathf.Lerp(1.5f, 0.5f, gently) * (pitchCommand - s.Pitch), -0.3f, 0.3f), rolling = Mathf.Clamp(1.5f * Laws.AngleError(s.Bank, bankCommand), -0.5f, 0.5f);
 		// In a side wind, the game's own turning would hold the nose out of the wind and use up the rudder.
 		float vane = r.Vane * Laws.AngleError(Mathf.Atan2(velocity.x, velocity.z), nose);
 		// From how the angles should change to turning about the helicopter's own axes.
 		float cos = Mathf.Cos(s.Bank), sin = Mathf.Sin(s.Bank);
-		// A tiltwing's nose is slow to follow.
-		if (r.Tilts) nodding += nodding - s.PitchRate;
+		// The game's own fly-by-wire reacts too hard for that as well, and following the nose a little softens it.
+		nodding += 0.2f * gently * (s.PitchRate - nodding);
 		return (Mathf.Clamp((nodding * cos + yaw * sin) / r.PitchRate, -1f, 1f), Mathf.Clamp((rolling - yaw * Mathf.Sin(s.Pitch)) / r.RollRate, -1f, 1f), Mathf.Clamp((yaw * cos - nodding * sin + 0.5f * (yaw - turning) + vane) / r.YawRate, -1f, 1f));
 	}
 
@@ -161,7 +163,8 @@ internal class HeloLaw
 		float most = 12f * Mathf.Deg2Rad;
 		pitchCommand = Mathf.MoveTowards(pitchCommand, Mathf.Clamp(pitch + (rise * sin - gain * cos) / share, -6f * Mathf.Deg2Rad, most), 0.2f * dt);
 		bankCommand = Mathf.MoveTowards(bankCommand, Mathf.Clamp(bank + (aside - Vector3.Dot(measured, right)) / Laws.G, -MaxLean, MaxLean), 0.4f * dt);
-		float normal = 3f * Mathf.Deg2Rad + climbing * fast;
+		// Within what the nose may do, or the wings would never stop moving and take the speed with them.
+		float normal = Mathf.Clamp(3f * Mathf.Deg2Rad + climbing * fast, -3f * Mathf.Deg2Rad, 9f * Mathf.Deg2Rad);
 		// In a long turn too slow for the wings alone, it keeps the rotors pulling. Otherwise it would end up on its wings, which then stall.
 		float idle = r.Lift * 0.28f < Laws.G && forward < 1f ? Mathf.Max(0.36f - lever, 0f) * Mathf.InverseLerp(0.1f, 0.25f, Mathf.Abs(bank)) : 0f;
 		Wing = Mathf.Clamp(Wing - Mathf.Clamp(0.6f * (pitchCommand - normal) + idle, -0.12f, 0.12f) * dt, Mathf.Max(WingBack, wing - 0.15f), Mathf.Min(WingAhead, wing + 0.15f));
